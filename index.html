@@ -32,6 +32,14 @@
 		<label class="invert"><input type="checkbox" id="invert" /> invert gravity sign (tick if the phone moves the wrong way)</label>
 	</main>
 
+	<section id="latency">
+		<div class="latency-head">
+			<span>Round-trip time, last 30 s · lines: avg / p90 / p99 / p99.9 of all samples since connect</span>
+			<button id="latency-reset">reset</button>
+		</div>
+		<canvas id="latency-graph"></canvas>
+	</section>
+
 	<div class="slider left">
 		<div class="value" id="val-left">0%</div>
 		<div class="track"><div class="fill" id="fill-left"></div></div>

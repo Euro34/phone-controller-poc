@@ -19,12 +19,13 @@ function lanAddress(): string {
 	return "localhost";
 }
 
-const controllerUrl = `https://${lanAddress()}:${PORT}/controller.html`;
+const LAN_IP = lanAddress();
+const controllerUrl = `https://${LAN_IP}:${PORT}/controller.html`;
 console.log(`\n  Phone controller URL: ${controllerUrl}\n`);
 
 export default defineConfig({
 	// basicSsl: phone motion sensors only work on HTTPS (a "secure context")
-	plugins: [basicSsl(), signalingPlugin()],
+	plugins: [basicSsl(), signalingPlugin(LAN_IP)],
 	server: { host: true, port: PORT, strictPort: true },
 	define: { __CONTROLLER_URL__: JSON.stringify(controllerUrl) },
 	build: {

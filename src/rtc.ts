@@ -18,6 +18,10 @@ export function createPeer(send: (msg: SignalMsg) => void): Peer {
 	// ICE candidates can arrive before the remote description is set: queue them until then
 	const pending: RTCIceCandidateInit[] = [];
 
+	// A bad or stale candidate (e.g. from a previous call) must not stop the others
+	const add = (c: RTCIceCandidateInit) =>
+		pc.addIceCandidate(c).catch(err => console.warn("ICE candidate rejected", c.candidate, err));
+
 	pc.onicecandidate = e => {
 		if (e.candidate) send({ type: "ice", candidate: e.candidate.toJSON() });
 	};
@@ -26,10 +30,10 @@ export function createPeer(send: (msg: SignalMsg) => void): Peer {
 		pc,
 		async setRemote(desc) {
 			await pc.setRemoteDescription(desc);
-			for (const c of pending.splice(0)) await pc.addIceCandidate(c);
+			for (const c of pending.splice(0)) await add(c);
 		},
 		async addCandidate(c) {
-			if (pc.remoteDescription) await pc.addIceCandidate(c);
+			if (pc.remoteDescription) await add(c);
 			else pending.push(c);
 		},
 		close() {

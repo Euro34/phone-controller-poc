@@ -7,6 +7,7 @@ import {
 	decodeInput, emptyInput, encodePing, msgType, readPingTime,
 	FLAG_IOS, INPUT_BYTES, MSG_INPUT, MSG_PONG, type InputState, type Vec3
 } from "./protocol";
+import { Latency, LatencyGraph } from "./latency";
 import { gravityUp, lerpNormalize, rotationToUp, tiltAngles, toCssMatrix3d } from "./tilt";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -18,6 +19,9 @@ const valL = $("val-left"), valR = $("val-right");
 const tiltText = $("tilt");
 const invertBox = $<HTMLInputElement>("invert");
 const statsBody = $("stats-body");
+const latency = new Latency();
+const graph = new LatencyGraph($<HTMLCanvasElement>("latency-graph"), latency);
+$("latency-reset").addEventListener("click", () => latency.reset());
 
 $("url").textContent = __CONTROLLER_URL__;
 QRCode.toCanvas($<HTMLCanvasElement>("qr"), __CONTROLLER_URL__, { width: 170, margin: 1 });
@@ -34,7 +38,7 @@ let latest: InputState = emptyInput();
 let hasInput = false;
 let lastSeq = -1;
 let lostOrLate = 0, late = 0, receivedThisSecond = 0, packetsPerSec = 0;
-let rttLast = NaN, rttAvg = NaN;
+let rttLast = NaN;
 let invertTouched = false;
 invertBox.addEventListener("change", () => (invertTouched = true));
 
@@ -72,7 +76,8 @@ function resetStats() {
 	hasInput = false;
 	lastSeq = -1;
 	lostOrLate = late = receivedThisSecond = packetsPerSec = 0;
-	rttLast = rttAvg = NaN;
+	rttLast = NaN;
+	latency.reset();
 	route = "—";
 }
 
@@ -80,7 +85,7 @@ function onData(buf: ArrayBuffer) {
 	const type = msgType(buf);
 	if (type === MSG_PONG) {
 		rttLast = performance.now() - readPingTime(buf);
-		rttAvg = Number.isNaN(rttAvg) ? rttLast : rttAvg * 0.9 + rttLast * 0.1;
+		latency.add(rttLast);
 		return;
 	}
 	if (type !== MSG_INPUT || buf.byteLength !== INPUT_BYTES) return;
@@ -100,10 +105,11 @@ function onData(buf: ArrayBuffer) {
 	}
 }
 
-// Ping 4×/s to measure round-trip time. One-way latency ≈ RTT / 2.
+// Ping 20×/s to measure round-trip time (one-way latency ≈ RTT / 2).
+// 20 Hz gives the 1000 samples p99.9 needs in under a minute; each ping is only 16 bytes.
 setInterval(() => {
 	if (channel?.readyState === "open") channel.send(encodePing(performance.now()));
-}, 250);
+}, 50);
 
 setInterval(async () => {
 	packetsPerSec = receivedThisSecond;
@@ -138,16 +144,25 @@ function frame() {
 	const [ax, ay, az] = latest.accel;
 	const [gx, gy, gz] = latest.accelG;
 	const [ra, rb, rg] = latest.gyro;
+	const lat = latency.summary();
+	graph.draw();
 	const rows: [string, string][] = [
 		["#link", ""],
 		["signaling", sigStatus],
 		["webrtc", rtcStatus],
 		["route", route],
-		["rtt last / avg", `${fmt(rttLast, 1)} / ${fmt(rttAvg, 1)} ms`],
+		["rtt last", `${fmt(rttLast, 1)} ms`],
 		["packets/s", String(packetsPerSec)],
 		["lost or late", String(lostOrLate)],
 		["late (dropped)", String(late)],
 		["seq", String(lastSeq < 0 ? "—" : lastSeq)],
+		["#rtt (since connect)", ""],
+		["samples", String(lat.n)],
+		["avg", `${fmt(lat.avg, 1)} ms`],
+		["p90", `${fmt(lat.p90, 1)} ms`],
+		["p99", `${fmt(lat.p99, 1)} ms`],
+		["p99.9", lat.n < 1000 ? `— (n<1000)` : `${fmt(lat.p999, 1)} ms`],
+		["max", `${fmt(lat.max, 1)} ms`],
 		["#sliders", ""],
 		["left / right", `${fmt(latest.sliderL, 3)} / ${fmt(latest.sliderR, 3)}`],
 		["#accel (m/s²)", ""],

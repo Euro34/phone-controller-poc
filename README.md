@@ -23,12 +23,15 @@ npm run dev
 | `src/rtc.ts` | RTCPeerConnection setup and route detection (`host ↔ host` = direct LAN) |
 | `src/host.ts` | Mac page: 3D phone, sliders, stats table |
 | `src/controller.ts` | Phone page: sensors, multi-touch sliders, sending |
+| `src/latency.ts` | RTT samples (pinged at 20 Hz), avg / p90 / p99 / p99.9, live 30 s graph |
 | `src/tilt.ts` | Gravity vector → rotation matrix (Rodrigues) → CSS `matrix3d` |
 
 ## Troubleshooting
 
-- **Stuck on "webrtc connecting/failed":** the network probably blocks device-to-device traffic
-  (campus Wi-Fi / eduroam often does). Try a home network, or your phone's hotspot.
+- **"webrtc failed" while signaling is online:** browsers hide local IPs behind random `.local`
+  mDNS names, and many networks block the multicast needed to resolve them. The signaling relay
+  replaces those names with each device's real IP, so this should now connect. If it still fails,
+  the network is blocking UDP between devices (client isolation): try a home network or your phone's hotspot.
 - **The Mac's phone moves the wrong way:** tick "invert gravity sign".
 - **No sensor data on iPhone:** the page must be HTTPS. If Safari won't allow motion access on
   a self-signed certificate, use `mkcert` (and trust its root CA on the phone) or a tunnel such as

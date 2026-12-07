@@ -39,7 +39,7 @@ html, body {
 	right: 0;
 	bottom: 0;
 	height: 0;
-	background: #3fb950;
+	background: #f85149;
 }
-.right .fill { background: #f85149; }
+.right .fill { background: #3fb950; }
 .value { font: 14px ui-monospace, Menlo, monospace; }
