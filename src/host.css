@@ -49,8 +49,6 @@
 	place-items: center;
 	perspective: 900px;
 }
-/* look at the phone from slightly above, so a phone lying flat is still visible */
-#view { transform: rotateX(-20deg); transform-style: preserve-3d; }
 #phone {
 	position: relative;
 	width: 130px;

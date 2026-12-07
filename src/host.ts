@@ -8,7 +8,7 @@ import {
 	FLAG_IOS, INPUT_BYTES, MSG_INPUT, MSG_PONG, type InputState, type Vec3
 } from "./protocol";
 import { Latency, LatencyGraph } from "./latency";
-import { gravityUp, lerpNormalize, rotationToUp, tiltAngles, toCssMatrix3d } from "./tilt";
+import { gravityUp, lerpNormalize, tiltAngles } from "./tilt";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -132,9 +132,11 @@ function frame() {
 		const target = gravityUp(latest.accelG, invertBox.checked);
 		if (target) up = lerpNormalize(up, target, 0.35); // light smoothing
 	}
-	phone.style.transform = toCssMatrix3d(rotationToUp(up));
-	const { inPlane, lean } = tiltAngles(up);
-	tiltText.textContent = `in-plane θ ${fmt(inPlane, 1)}°   lean φ ${fmt(lean, 1)}°`;
+	// Show only the rotation within the screen plane (steering-wheel angle); ignore lean.
+	// θ > 0 means the top edge turned left (counter-clockwise); CSS rotate() is clockwise-positive.
+	const { inPlane } = tiltAngles(up);
+	phone.style.transform = `rotate(${(-inPlane).toFixed(2)}deg)`;
+	tiltText.textContent = `in-plane θ ${fmt(inPlane, 1)}°`;
 
 	fillL.style.height = pct(latest.sliderL);
 	fillR.style.height = pct(latest.sliderR);
