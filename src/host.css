@@ -1,0 +1,88 @@
+#pair {
+	position: absolute;
+	top: 16px;
+	left: 16px;
+	display: flex;
+	gap: 12px;
+	align-items: center;
+	padding: 12px;
+	background: var(--panel);
+	border-radius: 10px;
+	z-index: 1;
+}
+#pair.hidden { display: none; }
+#pair canvas { border-radius: 6px; }
+#pair .label { font-weight: 600; }
+#pair code { display: block; margin: 6px 0; font-size: 12px; }
+#pair .hint { font-size: 12px; color: var(--muted); }
+
+#stats {
+	position: absolute;
+	top: 16px;
+	right: 16px;
+	padding: 8px 10px;
+	background: rgba(28, 33, 40, 0.92);
+	border: 1px solid var(--border);
+	border-radius: 10px;
+	font: 12px ui-monospace, Menlo, monospace;
+	z-index: 1;
+}
+#stats table { border-collapse: collapse; }
+#stats td { padding: 1px 6px; white-space: nowrap; }
+#stats td:first-child { color: var(--muted); }
+#stats td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+#stats tr.section td { padding-top: 6px; color: #58a6ff; }
+
+#scene {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 16px;
+}
+#camera {
+	width: 340px;
+	height: 340px;
+	display: grid;
+	place-items: center;
+	perspective: 900px;
+}
+/* look at the phone from slightly above, so a phone lying flat is still visible */
+#view { transform: rotateX(-20deg); transform-style: preserve-3d; }
+#phone {
+	position: relative;
+	width: 130px;
+	height: 260px;
+	transform-style: preserve-3d;
+}
+.face {
+	position: absolute;
+	inset: 0;
+	display: grid;
+	place-items: center;
+	border-radius: 20px;
+	backface-visibility: hidden;
+	font-weight: 700;
+	letter-spacing: 0.15em;
+}
+.front {
+	align-items: start;
+	padding-top: 22px;
+	background: linear-gradient(160deg, #2f81f7, #1f4fa8);
+	border: 4px solid #0b0d10;
+}
+.speaker {
+	position: absolute;
+	top: 9px;
+	left: 50%;
+	width: 36px;
+	height: 5px;
+	margin-left: -18px;
+	border-radius: 3px;
+	background: #0b0d10;
+}
+.back { background: #3a3f47; transform: rotateY(180deg); }
+#tilt { font: 14px ui-monospace, Menlo, monospace; white-space: pre; }
+.invert { font-size: 13px; color: var(--muted); }

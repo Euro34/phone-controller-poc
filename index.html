@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="UTF-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1" />
+	<title>Phone controller PoC · host</title>
+</head>
+<body>
+	<section id="pair">
+		<canvas id="qr"></canvas>
+		<div>
+			<div class="label">Scan with your phone</div>
+			<code id="url"></code>
+			<div class="hint">Same Wi-Fi as this Mac.<br />Accept the certificate warning on the phone.</div>
+		</div>
+	</section>
+
+	<section id="stats">
+		<table><tbody id="stats-body"></tbody></table>
+	</section>
+
+	<main id="scene">
+		<div id="camera">
+			<div id="view">
+				<div id="phone">
+					<div class="face front"><div class="speaker"></div><span>TOP</span></div>
+					<div class="face back"><span>BACK</span></div>
+				</div>
+			</div>
+		</div>
+		<div id="tilt"></div>
+		<label class="invert"><input type="checkbox" id="invert" /> invert gravity sign (tick if the phone moves the wrong way)</label>
+	</main>
+
+	<div class="slider left">
+		<div class="value" id="val-left">0%</div>
+		<div class="track"><div class="fill" id="fill-left"></div></div>
+	</div>
+	<div class="slider right">
+		<div class="value" id="val-right">0%</div>
+		<div class="track"><div class="fill" id="fill-right"></div></div>
+	</div>
+
+	<script type="module" src="/src/host.ts"></script>
+</body>
+</html>

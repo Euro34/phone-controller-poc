@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="UTF-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+	<title>Phone controller PoC · controller</title>
+</head>
+<body>
+	<div id="status"><span id="sig">signaling connecting</span> · <span id="rtc">webrtc waiting</span></div>
+	<pre id="readout"></pre>
+
+	<div class="slider left">
+		<div class="value" id="val-left">0%</div>
+		<div class="track" id="track-left"><div class="fill" id="fill-left"></div></div>
+	</div>
+	<div class="slider right">
+		<div class="value" id="val-right">0%</div>
+		<div class="track" id="track-right"><div class="fill" id="fill-right"></div></div>
+	</div>
+
+	<div id="start">
+		<button id="start-btn">Tap to start</button>
+		<p id="warn"></p>
+	</div>
+
+	<script type="module" src="/src/controller.ts"></script>
+</body>
+</html>

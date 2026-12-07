@@ -1,0 +1,52 @@
+html, body {
+	position: fixed;
+	inset: 0;
+	touch-action: none;           /* no scrolling / pinch-zoom while using the sliders */
+	overscroll-behavior: none;
+	user-select: none;
+	-webkit-user-select: none;
+	-webkit-touch-callout: none;
+}
+.track { width: 90px; height: 55vh; touch-action: none; }
+
+#status {
+	position: absolute;
+	top: max(10px, env(safe-area-inset-top));
+	left: 0;
+	right: 0;
+	text-align: center;
+	font-size: 13px;
+	color: var(--muted);
+}
+#readout {
+	position: absolute;
+	top: 40%;
+	left: 50%;
+	transform: translate(-50%, -50%);
+	margin: 0;
+	font: 12px ui-monospace, Menlo, monospace;
+	color: var(--muted);
+}
+
+#start {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 12px;
+	padding: 24px;
+	background: rgba(17, 20, 24, 0.95);
+	z-index: 2;
+}
+#start[hidden] { display: none; }
+#start button {
+	padding: 18px 36px;
+	font-size: 20px;
+	color: white;
+	background: #2f81f7;
+	border: none;
+	border-radius: 12px;
+}
+#warn { max-width: 320px; text-align: center; color: #f0883e; font-size: 14px; }

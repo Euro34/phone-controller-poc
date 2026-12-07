@@ -1,0 +1,23 @@
+{
+	"name": "phone-controller-poc",
+	"private": true,
+	"version": "0.1.0",
+	"type": "module",
+	"scripts": {
+		"dev": "vite",
+		"typecheck": "tsc --noEmit",
+		"build": "tsc --noEmit && vite build"
+	},
+	"dependencies": {
+		"qrcode": "^1.5.4"
+	},
+	"devDependencies": {
+		"@types/node": "^26.6.11",
+		"@types/qrcode": "^1.5.6",
+		"@types/ws": "^8.18.2",
+		"@vitejs/plugin-basic-ssl": "^2.3.0",
+		"typescript": "^7.0.2",
+		"vite": "^8.4.1",
+		"ws": "^8.23.1"
+	}
+}
