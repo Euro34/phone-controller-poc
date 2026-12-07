@@ -36,8 +36,12 @@ let route = "—";
 // ---------- latest input + link stats ----------
 let latest: InputState = emptyInput();
 let hasInput = false;
-let lastSeq = -1;
-let lostOrLate = 0, late = 0, receivedThisSecond = 0, packetsPerSec = 0;
+// The controller resets seq on channel open and increments before each send, so the
+// first packet is seq 1 and lastSeq is also the number of packets the phone has sent.
+let lastSeq = 0;
+let gaps = 0, late = 0, receivedThisSecond = 0, packetsPerSec = 0;
+// Snapshot taken every second, to compute the loss rate over the last second
+let prevSeq = 0, prevLost = 0, lossPerSec = NaN;
 let rttLast = NaN;
 let invertTouched = false;
 invertBox.addEventListener("change", () => (invertTouched = true));
@@ -74,8 +78,9 @@ async function startCall() {
 function resetStats() {
 	latest = emptyInput();
 	hasInput = false;
-	lastSeq = -1;
-	lostOrLate = late = receivedThisSecond = packetsPerSec = 0;
+	lastSeq = gaps = late = receivedThisSecond = packetsPerSec = 0;
+	prevSeq = prevLost = 0;
+	lossPerSec = NaN;
 	rttLast = NaN;
 	latency.reset();
 	route = "—";
@@ -92,10 +97,10 @@ function onData(buf: ArrayBuffer) {
 
 	const s = decodeInput(buf);
 	if (s.seq <= lastSeq) {
-		late++; // arrived after a newer packet: ignore it
+		late++; // arrived after a newer packet (its seq was already counted as a gap): ignore it
 		return;
 	}
-	if (lastSeq >= 0) lostOrLate += s.seq - lastSeq - 1;
+	gaps += s.seq - lastSeq - 1;
 	lastSeq = s.seq;
 	latest = s;
 	receivedThisSecond++;
@@ -104,6 +109,9 @@ function onData(buf: ArrayBuffer) {
 		if (!invertTouched) invertBox.checked = (s.flags & FLAG_IOS) !== 0;
 	}
 }
+
+// Never arrived. A late packet was first counted as a gap, then turned up: it is not lost.
+const lostCount = () => Math.max(0, gaps - late);
 
 // Ping 20×/s to measure round-trip time (one-way latency ≈ RTT / 2).
 // 20 Hz gives the 1000 samples p99.9 needs in under a minute; each ping is only 16 bytes.
@@ -114,6 +122,10 @@ setInterval(() => {
 setInterval(async () => {
 	packetsPerSec = receivedThisSecond;
 	receivedThisSecond = 0;
+	const lost = lostCount(), sent = lastSeq - prevSeq;
+	lossPerSec = sent > 0 ? Math.max(0, lost - prevLost) / sent : NaN;
+	prevSeq = lastSeq;
+	prevLost = lost;
 	if (peer) route = await describeRoute(peer.pc);
 }, 1000);
 
@@ -122,6 +134,7 @@ let up: Vec3 = [0, 1, 0];
 
 const fmt = (n: number, digits = 2) => (Number.isFinite(n) ? n.toFixed(digits) : "—");
 const pct = (n: number) => `${Math.round(n * 100)}%`;
+const lossPct = (n: number) => (Number.isFinite(n) ? `${(n * 100).toFixed(2)}%` : "—");
 
 function frame() {
 	requestAnimationFrame(frame);
@@ -147,6 +160,7 @@ function frame() {
 	const [gx, gy, gz] = latest.accelG;
 	const [ra, rb, rg] = latest.gyro;
 	const lat = latency.summary();
+	const lost = lostCount();
 	graph.draw();
 	const rows: [string, string][] = [
 		["#link", ""],
@@ -155,9 +169,10 @@ function frame() {
 		["route", route],
 		["rtt last", `${fmt(rttLast, 1)} ms`],
 		["packets/s", String(packetsPerSec)],
-		["lost or late", String(lostOrLate)],
-		["late (dropped)", String(late)],
-		["seq", String(lastSeq < 0 ? "—" : lastSeq)],
+		["seq (sent by phone)", hasInput ? String(lastSeq) : "—"],
+		["lost", `${lost} (${lossPct(lastSeq ? lost / lastSeq : NaN)})`],
+		["late (dropped)", `${late} (${lossPct(lastSeq ? late / lastSeq : NaN)})`],
+		["loss last 1 s", lossPct(lossPerSec)],
 		["#rtt (since connect)", ""],
 		["samples", String(lat.n)],
 		["avg", `${fmt(lat.avg, 1)} ms`],
