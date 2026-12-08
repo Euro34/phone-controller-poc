@@ -29,7 +29,10 @@ npm run dev
   closes the call and asks for a new QR code.
 - Each host tab gets its own key (kept for the tab's lifetime, so a reload keeps the QR code valid).
 
-## Static build (GitHub Pages)
+## Deployed (GitHub Pages)
+
+Every push to `main`/`master` builds and deploys the site (`.github/workflows/build.yml`).
+In the repo settings, set **Pages → Source** to **GitHub Actions**.
 
 GitHub Pages only serves static files, so the dev server's relay isn't there. The static build
 sends the handshake through a public MQTT broker instead (`wss://broker.emqx.io:8084/mqtt`;
