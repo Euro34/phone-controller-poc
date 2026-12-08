@@ -12,12 +12,6 @@ export function gravityUp(a: Vec3, invert: boolean): Vec3 | null {
 	return [a[0] * s, a[1] * s, a[2] * s];
 }
 
-export function lerpNormalize(a: Vec3, b: Vec3, t: number): Vec3 {
-	const v: Vec3 = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
-	const n = Math.hypot(v[0], v[1], v[2]) || 1;
-	return [v[0] / n, v[1] / n, v[2] / n];
-}
-
 // Smallest rotation R taking u onto screen-up (0, 1, 0) (Rodrigues' formula):
 //   v = u × b,  c = u · b,  R = I + [v]× + [v]×² / (1 + c)
 // Gravity tells us pitch and roll but not yaw, so this picks the rotation with no extra yaw.

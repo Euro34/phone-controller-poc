@@ -8,7 +8,7 @@ import {
 	FLAG_IOS, INPUT_BYTES, MSG_INPUT, MSG_PONG, type InputState, type Vec3
 } from "./protocol";
 import { Latency, LatencyGraph } from "./latency";
-import { gravityUp, lerpNormalize, tiltAngles } from "./tilt";
+import { gravityUp, tiltAngles } from "./tilt";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -143,7 +143,7 @@ function frame() {
 
 	if (hasInput) {
 		const target = gravityUp(latest.accelG, invertBox.checked);
-		if (target) up = lerpNormalize(up, target, 0.35); // light smoothing
+		if (target) up = target; // no smoothing: show the latest sample as-is
 	}
 	// Show only the rotation within the screen plane (steering-wheel angle); ignore lean.
 	// θ > 0 means the top edge turned left (counter-clockwise); CSS rotate() is clockwise-positive.
