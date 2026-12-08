@@ -10,10 +10,19 @@ npm install
 npm run dev
 ```
 
+```bash
+npm run build
+npx vite preview
+```
+
 1. On the Mac, open https://localhost:5173 and accept the self-signed certificate warning.
 2. On the phone (same Wi-Fi), scan the QR code and accept the certificate warning.
 3. Tap **Tap to start** and allow motion access.
 4. The phone shows a 6-digit code. Type it into the Mac page. Input is accepted only after that.
+
+To try the static build locally (MQTT signaling, as on GitHub Pages), run `npm run build && npm run preview`
+and open https://localhost:4173. It redirects to the Mac's LAN IP, so the QR code points somewhere
+the phone can reach.
 
 ## Security
 
@@ -62,8 +71,9 @@ handshake messages (see Security). Input still travels directly between the devi
   the network is blocking UDP between devices (client isolation): try a home network or your phone's hotspot.
 - **"webrtc connecting" forever on the deployed site:** the deployed site has no relay of its own
   to replace those `.local` names, so it only connects on networks where mDNS works (most home Wi-Fi)
-  or where the public STUN address works. On restrictive networks, use `npm run dev`, or add a TURN
-  server to `RTC_CONFIG` in `src/rtc.ts`.
+  or where the public STUN address works. On restrictive networks, use `npm run dev` or
+  `npm run preview` (there the host page is served from the Mac's LAN IP, which it swaps into its own
+  candidates), or add a TURN server to `RTC_CONFIG` in `src/rtc.ts`.
 - **The Mac's phone moves the wrong way:** tick "invert gravity sign".
 - **No sensor data on iPhone:** the page must be HTTPS. If Safari won't allow motion access on
   a self-signed certificate, use `mkcert` (and trust its root CA on the phone) or a tunnel such as
