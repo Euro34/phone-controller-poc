@@ -1,7 +1,7 @@
 import QRCode from "qrcode";
 import "./shared.css";
 import "./host.css";
-import { connectSignaling, type SignalMsg } from "./signaling";
+import { connectSignaling, controllerUrl, type SignalMsg } from "./signaling";
 import { createPeer, describeRoute, type Peer } from "./rtc";
 import {
 	decodeInput, emptyInput, encodePing, msgType, readPingTime,
@@ -23,8 +23,9 @@ const latency = new Latency();
 const graph = new LatencyGraph($<HTMLCanvasElement>("latency-graph"), latency);
 $("latency-reset").addEventListener("click", () => latency.reset());
 
-$("url").textContent = __CONTROLLER_URL__;
-QRCode.toCanvas($<HTMLCanvasElement>("qr"), __CONTROLLER_URL__, { width: 170, margin: 1 });
+const url = controllerUrl();
+$("url").textContent = url;
+QRCode.toCanvas($<HTMLCanvasElement>("qr"), url, { width: 170, margin: 1 });
 
 // ---------- connection ----------
 let peer: Peer | null = null;

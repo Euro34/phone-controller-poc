@@ -9,6 +9,7 @@
 		"build": "tsc --noEmit && vite build"
 	},
 	"dependencies": {
+		"mqtt": "^5.17.0",
 		"qrcode": "^1.5.4"
 	},
 	"devDependencies": {
