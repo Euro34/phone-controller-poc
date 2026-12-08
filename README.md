@@ -13,14 +13,29 @@ npm run dev
 1. On the Mac, open https://localhost:5173 and accept the self-signed certificate warning.
 2. On the phone (same Wi-Fi), scan the QR code and accept the certificate warning.
 3. Tap **Tap to start** and allow motion access.
+4. The phone shows a 6-digit code. Type it into the Mac page. Input is accepted only after that.
+
+## Security
+
+- **Input (phone → Mac)** goes over a WebRTC DataChannel, which is always encrypted (DTLS).
+- **Handshake**: the QR code carries a random room code and a 128-bit key in the URL fragment
+  (`controller.html#room=…&key=…`), which browsers never send to a server. Every handshake message
+  is encrypted and authenticated with that key (AES-GCM), so the dev relay or the public broker only
+  sees ciphertext, and nobody without the QR code can inject messages. Old messages are rejected,
+  so a recorded one can't be replayed.
+- **6-digit code**: both pages hash the two DTLS certificate fingerprints they actually see (plus the
+  key) into a code. The phone shows it, you type it on the Mac. If someone were in the middle, the codes
+  wouldn't match. The phone sends no input until the Mac accepts the code. After 3 wrong codes the Mac
+  closes the call and asks for a new QR code.
+- Each host tab gets its own key (kept for the tab's lifetime, so a reload keeps the QR code valid).
 
 ## Static build (GitHub Pages)
 
 GitHub Pages only serves static files, so the dev server's relay isn't there. The static build
 sends the handshake through a public MQTT broker instead (`wss://broker.emqx.io:8084/mqtt`;
 set `VITE_MQTT_URL` at build time to use another one). The host page makes a random room code,
-puts it in the QR URL (`controller.html#room=…`), and both pages use it as their topic name.
-Only the handshake goes through the broker. Input still travels directly between the devices.
+puts it in the QR URL, and both pages use it as their topic name. The broker only sees encrypted
+handshake messages (see Security). Input still travels directly between the devices.
 
 ## Files
 
@@ -28,6 +43,7 @@ Only the handshake goes through the broker. Input still travels directly between
 | --- | --- |
 | `server/signaling-plugin.ts` | WebSocket relay inside the Vite dev server. Used only for the handshake. |
 | `src/signaling.ts` | Handshake client: the dev relay under `npm run dev`, a public MQTT broker in the static build |
+| `src/pairing.ts` | Pairing key from the QR code, handshake encryption, 6-digit verification code |
 | `src/protocol.ts` | 56-byte binary input packet, plus ping/pong for measuring RTT |
 | `src/rtc.ts` | RTCPeerConnection setup and route detection (`host ↔ host` = direct LAN) |
 | `src/host.ts` | Mac page: 3D phone, sliders, stats table |
@@ -38,8 +54,8 @@ Only the handshake goes through the broker. Input still travels directly between
 ## Troubleshooting
 
 - **"webrtc failed" while signaling is online:** browsers hide local IPs behind random `.local`
-  mDNS names, and many networks block the multicast needed to resolve them. The signaling relay
-  replaces those names with each device's real IP, so this should now connect. If it still fails,
+  mDNS names, and many networks block the multicast needed to resolve them. The dev relay tells
+  each page its own real IP and the page swaps it in before encrypting the candidate, so this should now connect. If it still fails,
   the network is blocking UDP between devices (client isolation): try a home network or your phone's hotspot.
 - **"webrtc connecting" forever on the deployed site:** the deployed site has no relay of its own
   to replace those `.local` names, so it only connects on networks where mDNS works (most home Wi-Fi)

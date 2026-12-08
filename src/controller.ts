@@ -2,6 +2,7 @@ import "./shared.css";
 import "./controller.css";
 import { connectSignaling, type SignalMsg } from "./signaling";
 import { createPeer, type Peer } from "./rtc";
+import { controllerPairing, verificationCode } from "./pairing";
 import { emptyInput, encodeInput, msgType, FLAG_IOS, MSG_PING, MSG_PONG, type InputState } from "./protocol";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -11,6 +12,8 @@ const rtcText = $("rtc");
 const readout = $("readout");
 const startOverlay = $("start");
 const warnText = $("warn");
+const codePanel = $("pair-code");
+const codeText = $("pair-code-digits");
 
 // iPadOS pretends to be a Mac, so also check for touch support
 const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent)
@@ -19,22 +22,28 @@ const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent)
 const state: InputState = { ...emptyInput(), flags: isIOS ? FLAG_IOS : 0 };
 let peer: Peer | null = null;
 let channel: RTCDataChannel | null = null;
+// True once the host accepted the code. Until then no input is sent: if someone were in
+// the middle, they would get nothing.
+let verified = false;
+const pairing = controllerPairing();
 
 if (!window.isSecureContext) {
 	warnText.textContent = "Not HTTPS: motion sensors will be blocked. Open the https:// URL from the QR code.";
 }
 
 // ---------- connection ----------
-const signaling = connectSignaling("controller", onSignal, s => (sigText.textContent = `signaling ${s}`));
+const signaling = connectSignaling("controller", pairing, onSignal, s => (sigText.textContent = `signaling ${s}`));
 
 async function onSignal(msg: SignalMsg) {
 	switch (msg.type) {
 		case "offer": {
 			peer?.close();
+			setVerified(false);
+			codePanel.hidden = true;
 			const p = createPeer(m => signaling.send(m));
 			peer = p;
 			p.pc.onconnectionstatechange = () => (rtcText.textContent = `webrtc ${p.pc.connectionState}`);
-			p.pc.ondatachannel = e => setupChannel(e.channel);
+			p.pc.ondatachannel = e => setupChannel(e.channel, p);
 			await p.setRemote({ type: "offer", sdp: msg.sdp });
 			const answer = await p.pc.createAnswer();
 			await p.pc.setLocalDescription(answer);
@@ -47,15 +56,28 @@ async function onSignal(msg: SignalMsg) {
 	}
 }
 
-function setupChannel(ch: RTCDataChannel) {
+function setVerified(v: boolean) {
+	verified = v;
+	codePanel.hidden = v || !channel;
+}
+
+function setupChannel(ch: RTCDataChannel, p: Peer) {
 	ch.binaryType = "arraybuffer";
-	ch.onopen = () => {
+	ch.onopen = async () => {
 		state.seq = 0;
-		send();
+		const code = pairing && (await verificationCode(p.pc, "controller", pairing));
+		if (peer !== p) return; // a newer call replaced this one meanwhile
+		codeText.textContent = code ? `${code.slice(0, 3)} ${code.slice(3)}` : "error";
+		codePanel.hidden = verified;
 	};
 	ch.onmessage = e => {
 		const buf = e.data as ArrayBuffer;
 		if (msgType(buf) === MSG_PING) {
+			// The host only pings once the user has typed the right code
+			if (!verified) {
+				setVerified(true);
+				send();
+			}
 			new DataView(buf).setUint8(0, MSG_PONG); // echo the host's timestamp back
 			ch.send(buf);
 		}
@@ -64,7 +86,7 @@ function setupChannel(ch: RTCDataChannel) {
 }
 
 function send() {
-	if (channel?.readyState !== "open") return;
+	if (!verified || channel?.readyState !== "open") return;
 	// If the network backs up, drop this sample instead of queueing old input
 	if (channel.bufferedAmount > 4096) return;
 	state.seq++;

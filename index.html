@@ -15,6 +15,13 @@
 		</div>
 	</section>
 
+	<section id="verify" class="hidden">
+		<div class="label">Type the 6-digit code shown on the phone</div>
+		<input id="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="000000" spellcheck="false" />
+		<div class="hint" id="verify-msg"></div>
+		<button id="new-qr" hidden>New QR code</button>
+	</section>
+
 	<section id="stats">
 		<table><tbody id="stats-body"></tbody></table>
 	</section>
