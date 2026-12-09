@@ -76,21 +76,34 @@ export function realIps(info: SdpInfo): string[] {
 }
 
 // The host's offer, reduced to what goes in the QR code.
-// `ip` replaces the .local names: the phone usually can't resolve them (many networks block
+// `ips` replace the .local names: the phone usually can't resolve them (many networks block
 // multicast DNS), and without a server nothing else can tell the phone the host's address.
-// There is one .local name per network interface and we can't tell which one is the Wi-Fi, so
-// every port is paired with `ip`; checks to the wrong ports just go unanswered.
-export function makeOffer(info: SdpInfo, ip: string | null): Offer | null {
+// There can be several: the Wi-Fi address, plus the USB one when the phone is tethered by cable.
+// We can't tell which .local name (one per network interface, or a single one for a socket bound
+// to every interface, as Chrome does before the page has camera access) belongs to which IP, so
+// every port is paired with every IP; checks to the wrong pairs just go unanswered, and ICE uses
+// whichever answers.
+export const MAX_CANDIDATES = 8;
+
+export function makeOffer(info: SdpInfo, ips: string[]): Offer | null {
 	const seen = new Set<string>();
 	const candidates: Address[] = [];
 	for (const c of info.candidates) {
-		const addr = isIPv4(c.address) ? c.address : c.address.endsWith(".local") ? ip : null;
-		if (!addr || addr.startsWith("127.") || seen.has(`${addr}:${c.port}`)) continue;
-		seen.add(`${addr}:${c.port}`);
-		candidates.push({ ip: addr, port: c.port });
+		const addrs = isIPv4(c.address) ? [c.address] : c.address.endsWith(".local") ? ips : [];
+		for (const addr of addrs) {
+			if (addr.startsWith("127.") || seen.has(`${addr}:${c.port}`)) continue;
+			seen.add(`${addr}:${c.port}`);
+			candidates.push({ ip: addr, port: c.port });
+		}
 	}
 	if (!candidates.length) return null;
-	return { ufrag: info.ufrag, pwd: info.pwd, fingerprint: info.fingerprint, candidates: candidates.slice(0, 6) };
+	// Each one adds ~22 characters to the QR code
+	return { ufrag: info.ufrag, pwd: info.pwd, fingerprint: info.fingerprint, candidates: candidates.slice(0, MAX_CANDIDATES) };
+}
+
+// "192.168.1.23, 172.20.10.2" → the valid, distinct IPv4 addresses, in order
+export function parseIps(text: string): string[] {
+	return [...new Set(text.split(/[\s,;]+/).filter(isIPv4))];
 }
 
 // ---------- Host → phone: the QR code's URL fragment ----------

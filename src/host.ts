@@ -2,7 +2,7 @@ import QRCode from "qrcode";
 import "./shared.css";
 import "./host.css";
 import {
-	answerSdp, decodeAnswer, isIPv4, makeOffer, offerToFragment, readSdp, realIps,
+	answerSdp, decodeAnswer, makeOffer, offerToFragment, parseIps, readSdp, realIps,
 	type Offer, type SdpInfo
 } from "./pairing";
 import { createPeer, describeRoute, gatheringDone } from "./rtc";
@@ -113,16 +113,24 @@ async function newSession(notice = "") {
 // ---------- step 1: the QR code ----------
 
 const IP_KEY = "phone-controller-ip";
-// This device's Wi-Fi IP, from (in order) this page's #ip= fragment, `npm run dev` / `vite preview`
-// (they inject it), or what was typed here last time.
-const fragmentIp = new URLSearchParams(location.hash.slice(1)).get("ip");
-ipInput.value = [fragmentIp, window.__LAN_IP__, localStorage.getItem(IP_KEY)].find(ip => ip && isIPv4(ip)) ?? "";
+// This device's IPs (Wi-Fi, and USB when the phone is tethered by cable), from (in order) this
+// page's #ip= fragment, `npm run dev` / `vite preview` (they inject them), or what was typed here
+// last time. The address this page was opened at goes first: it's the one the controller URL uses
+// locally (controllerUrl), so opening the host page at its USB address makes a QR code that works
+// with the phone on USB only.
+const served = window.__LAN_IPS__ ?? [];
+const servedFirst = served.includes(location.hostname) ? [location.hostname, ...served] : served;
+ipInput.value = [
+	new URLSearchParams(location.hash.slice(1)).get("ip") ?? "",
+	servedFirst.join(", "),
+	localStorage.getItem(IP_KEY) ?? ""
+].map(parseIps).find(ips => ips.length)?.join(", ") ?? "";
 
 ipInput.addEventListener("input", () => {
-	const ip = ipInput.value.trim();
-	if (isIPv4(ip)) {
-		localStorage.setItem(IP_KEY, ip);
-		history.replaceState(null, "", `#ip=${ip}`); // bookmarkable
+	const ips = parseIps(ipInput.value);
+	if (ips.length) {
+		localStorage.setItem(IP_KEY, ips.join(","));
+		history.replaceState(null, "", `#ip=${ips.join(",")}`); // bookmarkable
 	}
 	showQr();
 });
@@ -132,14 +140,13 @@ function showQr() {
 	// Browsers normally hide local IPs behind random .local names (src/pairing.ts: makeOffer).
 	// If this one shows real addresses, they are all the phone needs.
 	const needIp = realIps(local).length === 0;
-	const ip = ipInput.value.trim();
 	ipRow.hidden = !needIp;
-	const offer = makeOffer(local, isIPv4(ip) ? ip : null);
+	const offer = makeOffer(local, parseIps(ipInput.value));
 	qrCanvas.hidden = !offer;
 	urlText.textContent = "";
 	copyUrlBtn.hidden = !offer;
 	if (!offer) {
-		qrMsg.textContent = needIp ? "Enter this device's Wi-Fi IP below to make the QR code." : "This browser found no local address.";
+		qrMsg.textContent = needIp ? "Enter this device's IP below to make the QR code." : "This browser found no local address.";
 		return;
 	}
 	qrMsg.textContent = "";
@@ -148,11 +155,15 @@ function showQr() {
 	void QRCode.toCanvas(qrCanvas, url, { width: 200, margin: 1 });
 }
 
-// GitHub Pages: controller.html next to this page. `npm run dev` / `vite preview`: the same, but on
-// the LAN IP, since this device may have opened this page as localhost, which the phone can't reach.
+// GitHub Pages: controller.html next to this page (the phone loads it over Wi-Fi or mobile data,
+// even when the connection itself goes over USB). `npm run dev` / `vite preview`: the same, but on a
+// LAN IP, since this device may have opened this page as localhost, which the phone can't reach.
+// That's the first IP in the field that the server listens on, so the user picks Wi-Fi or USB by
+// order.
 function controllerUrl(offer: Offer): string {
 	const url = new URL("controller.html", location.href);
-	if (window.__LAN_IP__) url.hostname = window.__LAN_IP__;
+	const lanIp = parseIps(ipInput.value).find(ip => served.includes(ip)) ?? served[0];
+	if (lanIp) url.hostname = lanIp;
 	url.hash = offerToFragment(offer);
 	return url.href;
 }
@@ -204,7 +215,8 @@ async function applyAnswer(text: string) {
 	setTimeout(() => {
 		if (pc !== p || channel?.readyState === "open") return;
 		answerMsg.textContent = "Not connected after 15 s. Check the IP and that both devices are on the same "
-			+ "Wi-Fi (some networks block devices from reaching each other), and that the code came from this QR code.";
+			+ "Wi-Fi (some networks block devices from reaching each other) or connected by USB tethering, and that "
+			+ "the code came from this QR code.";
 		newQrBtn.hidden = false;
 	}, 15_000);
 }

@@ -4,15 +4,17 @@ Phone (browser) → computer (browser) over a WebRTC DataChannel set up to behav
 (`ordered: false, maxRetransmits: 0`). It sends two sliders plus the raw accelerometer and gyro readings.
 
 No server takes part in the connection: the pages are static files, and the two devices pair by
-QR code plus a short code the phone shows. It works the same from GitHub Pages or locally.
+QR code plus a short code the phone shows. It works the same from GitHub Pages or locally, over Wi-Fi
+or [over a USB cable](#over-usb).
 
 ## Use
 
 1. On the computer, open the site (GitHub Pages, or `npm run dev` below).
-2. If the page asks for **This device's Wi-Fi IP**, enter it (on macOS: System Settings → Wi-Fi → Details).
+2. If the page asks for **This device's IP**, enter it (on macOS: System Settings → Wi-Fi → Details).
+   For USB, enter the USB address instead, or both separated by commas (see [Over USB](#over-usb)).
    It's remembered, and saved in the page's address (`…/#ip=192.168.1.23`) so you can bookmark it.
-3. Scan the QR code with the phone (same Wi-Fi), or click **Copy link** under it and open the link
-   on the phone some other way.
+3. Scan the QR code with the phone (same Wi-Fi, or plugged in by USB), or click **Copy link** under it and
+   open the link on the phone some other way.
 4. The phone shows a code. Get it to the computer in one of two ways:
    - **Copy** it on the phone and paste it into the host page. With the same Apple ID on both,
      Universal Clipboard carries it over; otherwise send it to yourself any way you like.
@@ -31,7 +33,32 @@ npm run build && npm run preview    # the static build, https://localhost:4173
 ```
 
 Accept the self-signed certificate warning on the computer and on the phone (motion sensors only
-work over HTTPS). Locally the server tells the page the computer's LAN IP, so step 2 is filled in.
+work over HTTPS). Locally the server tells the page the computer's LAN IPs (all of them, USB included),
+so step 2 is filled in. It reads them each time the host page loads, so after plugging the phone in,
+reload the page.
+
+## Over USB
+
+A web page can't use the USB port directly, but the phone can share a network link over the cable,
+and the connection goes over that link like it would over Wi-Fi (usually with steadier latency, since no radio is involved).
+
+1. Turn on the link:
+   - **iPhone:** Settings → Personal Hotspot → Allow Others to Join, then plug it in. On the Mac,
+     "iPhone USB" appears in System Settings → Network. The Mac gets an address like `172.20.10.2`.
+   - **Android:** plug it in, then Settings → Network → Hotspot & tethering → **USB tethering**. Windows
+     and Linux support it out of the box; macOS needs a phone that uses NCM (many recent phones, often
+     Android 11 and later) and doesn't support older RNDIS-only phones.
+2. Find the computer's address on that link: on macOS, System Settings → Network → iPhone USB (or the
+   phone's adapter) → Details. `npm run dev` lists it among the host page addresses when it starts, and
+   fills it in on reload.
+3. Put it in the host page's IP field. To keep Wi-Fi as a fallback, list both: `172.20.10.2, 192.168.1.23`.
+   The QR code then offers both addresses, and the connection uses whichever the phone reaches.
+4. Scan the QR code as usual. The phone can have Wi-Fi off: on GitHub Pages it loads the page over mobile
+   data. Locally it loads it from the first address in the field that the dev server listens on, so
+   put the USB address first (or open the host page at its USB address: that one goes first by default).
+
+The phone's status line shows which address it connected to (`webrtc connected · host ↔ host 172.20.10.2`),
+so you can tell USB from Wi-Fi.
 
 ## Send rate
 
@@ -88,7 +115,7 @@ In the repo settings, set **Pages → Source** to **GitHub Actions**.
 | `src/pairing.ts` | Offer ⇄ QR fragment, answer ⇄ phone code, rebuilding the SDPs |
 | `src/rtc.ts` | RTCPeerConnection setup (no ICE servers), ICE gathering, route detection |
 | `src/protocol.ts` | 56-byte binary input packet, plus ping/pong for measuring RTT |
-| `src/host.ts` | Host page: QR code + link, IP field, code entry / camera scan, 3D phone, sliders, stats |
+| `src/host.ts` | Host page: QR code + link, IP field (Wi-Fi and/or USB), code entry / camera scan, 3D phone, sliders, stats |
 | `src/controller.ts` | Phone page: code (copy / QR), sensors at the highest rate allowed, multi-touch sliders, sending |
 | `src/latency.ts` | Timed samples (RTT pinged at 20 Hz, packet interval), avg / p90 / p99 / p99.9, live 30 s graphs |
 | `src/tilt.ts` | Gravity vector → rotation matrix (Rodrigues) → CSS `matrix3d` |
@@ -96,15 +123,15 @@ In the repo settings, set **Pages → Source** to **GitHub Actions**.
 ## Troubleshooting
 
 - **"Not connected after 15 s":** check the IP (it changes when you switch networks) and that both
-  devices are on the same Wi-Fi. Some networks (campus, office, guest) block devices from reaching each
+  devices are on the same Wi-Fi, or that USB tethering is on and the USB address is in the IP field. Some networks (campus, office, guest) block devices from reaching each
   other (client isolation): try a home network or the phone's hotspot. Then click **New QR code**.
 - **The host page doesn't ask for the IP:** the browser showed the page its real address (some do, for
   example after the page has been given camera access), so none is needed.
 - **The on-screen phone moves the wrong way:** tick "invert gravity sign".
 - **No sensor data on iPhone:** the page must be HTTPS. Locally, if Safari won't allow motion access
   on a self-signed certificate, use `mkcert` (and trust its root CA on the phone).
-- **Wrong IP in the QR code locally:** the address is chosen when the server starts. Restart
-  `npm run dev` after switching networks.
+- **Wrong IP in the QR code locally:** the addresses are read each time the host page loads. Reload it
+  after switching networks or plugging the phone in.
 - **RTT spikes up to ~100 ms in a repeating sawtooth:** usually AWDL, Apple's peer-to-peer Wi-Fi
   (AirDrop, AirPlay, Sidecar, Universal Control, Handoff). While it's on, the computer's radio regularly
   leaves your router's channel, and packets wait until it returns. Check with `ifconfig awdl0`

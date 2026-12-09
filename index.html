@@ -11,16 +11,16 @@
 			<canvas id="qr"></canvas>
 			<div>
 				<div class="label">1. Scan with your phone</div>
-				<div class="hint">Same Wi-Fi as this device.</div>
+				<div class="hint">Same Wi-Fi as this device, or plugged in by USB with tethering on.</div>
 				<div class="hint warn" id="qr-msg"></div>
 				<code id="url"></code>
 				<button id="copy-url" class="small" hidden>Copy link</button>
 			</div>
 		</div>
 		<label id="ip-row" hidden>
-			<span class="label">This device's Wi-Fi IP</span>
-			<input id="ip" type="text" inputmode="decimal" placeholder="192.168.1.23" spellcheck="false" autocomplete="off" />
-			<span class="hint">In your Wi-Fi settings (on macOS: System Settings → Wi-Fi → Details). The browser hides it from the page, and the phone needs it to reach this device.</span>
+			<span class="label">This device's IP (Wi-Fi, USB, or both separated by commas)</span>
+			<input id="ip" type="text" inputmode="decimal" placeholder="192.168.1.23, 172.20.10.2" spellcheck="false" autocomplete="off" />
+			<span class="hint">Wi-Fi: on macOS, System Settings → Wi-Fi → Details. USB: System Settings → Network → the phone (iPhone USB, or the Android phone's adapter) → Details. The browser hides it from the page, and the phone needs it to reach this device.</span>
 		</label>
 		<div class="label">2. Enter the code shown on the phone</div>
 		<textarea id="answer" rows="2" placeholder="Paste the code here" spellcheck="false" autocomplete="off"></textarea>

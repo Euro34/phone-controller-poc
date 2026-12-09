@@ -1,7 +1,7 @@
 import QRCode from "qrcode";
 import "./shared.css";
 import "./controller.css";
-import { createPeer } from "./rtc";
+import { createPeer, describeRoute } from "./rtc";
 import { encodeAnswer, offerFromFragment, offerSdp, readSdp, type Offer } from "./pairing";
 import { emptyInput, encodeInput, msgType, FLAG_IOS, FLAG_MOTION, MSG_PING, MSG_PONG, type InputState } from "./protocol";
 
@@ -51,9 +51,15 @@ async function connect(offer: Offer) {
 	const p = createPeer();
 	p.onconnectionstatechange = () => {
 		statusText.textContent = `webrtc ${p.connectionState}`;
+		// Show which of the computer's addresses answered: Wi-Fi or USB
+		if (p.connectionState === "connected") {
+			void describeRoute(p).then(r => {
+				if (p.connectionState === "connected") statusText.textContent = `webrtc connected · ${r}`;
+			});
+		}
 		if (p.connectionState === "failed") {
-			pairMsg.textContent = "Couldn't connect. Check that both devices are on the same Wi-Fi and that the "
-				+ "computer has the right IP, then scan its new QR code.";
+			pairMsg.textContent = "Couldn't connect. Check that both devices are on the same Wi-Fi (or the phone "
+				+ "is tethered by USB) and that the computer has the right IP, then scan its new QR code.";
 		}
 		render();
 	};
