@@ -1,83 +1,98 @@
+import QRCode from "qrcode";
 import "./shared.css";
 import "./controller.css";
-import { connectSignaling, type SignalMsg } from "./signaling";
-import { createPeer, type Peer } from "./rtc";
-import { controllerPairing, verificationCode } from "./pairing";
+import { createPeer } from "./rtc";
+import { encodeAnswer, offerFromFragment, offerSdp, readSdp, type Offer } from "./pairing";
 import { emptyInput, encodeInput, msgType, FLAG_IOS, MSG_PING, MSG_PONG, type InputState } from "./protocol";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
-const sigText = $("sig");
-const rtcText = $("rtc");
+const statusText = $("status");
 const readout = $("readout");
-const startOverlay = $("start");
+const overlay = $("start");
+const pairPanel = $("pair");
+const answerBox = $<HTMLTextAreaElement>("answer");
+const copyBtn = $<HTMLButtonElement>("copy");
+const qrBtn = $<HTMLButtonElement>("show-qr");
+const qrCanvas = $<HTMLCanvasElement>("answer-qr");
+const pairMsg = $("pair-msg");
+const startBtn = $("start-btn");
+const waitingText = $("waiting");
 const warnText = $("warn");
-const codePanel = $("pair-code");
-const codeText = $("pair-code-digits");
 
 // iPadOS pretends to be a Mac, so also check for touch support
 const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent)
 	|| (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 
 const state: InputState = { ...emptyInput(), flags: isIOS ? FLAG_IOS : 0 };
-let peer: Peer | null = null;
 let channel: RTCDataChannel | null = null;
-// True once the host accepted the code. Until then no input is sent: if someone were in
-// the middle, they would get nothing.
-let verified = false;
-const pairing = controllerPairing();
+let started = false; // "Tap to start" done: sensors running
+let code = "";
 
 if (!window.isSecureContext) {
 	warnText.textContent = "Not HTTPS: motion sensors will be blocked. Open the https:// URL from the QR code.";
 }
 
 // ---------- connection ----------
-const signaling = connectSignaling("controller", pairing, onSignal, s => (sigText.textContent = `signaling ${s}`));
+// The QR code's fragment holds the Mac's offer (src/pairing.ts). The phone answers it, and the
+// user carries the answer back to the Mac as a code.
+const offer = offerFromFragment(location.hash.slice(1));
+if (offer) {
+	connect(offer).catch(err => {
+		console.error(err);
+		pairMsg.textContent = `Couldn't make a code: ${err}`;
+	});
+} else {
+	answerBox.placeholder = "";
+	pairMsg.textContent = "This link has no pairing data. Scan the QR code on the computer again.";
+}
 
-async function onSignal(msg: SignalMsg) {
-	switch (msg.type) {
-		case "offer": {
-			peer?.close();
-			setVerified(false);
-			codePanel.hidden = true;
-			const p = createPeer(m => signaling.send(m));
-			peer = p;
-			p.pc.onconnectionstatechange = () => (rtcText.textContent = `webrtc ${p.pc.connectionState}`);
-			p.pc.ondatachannel = e => setupChannel(e.channel, p);
-			await p.setRemote({ type: "offer", sdp: msg.sdp });
-			const answer = await p.pc.createAnswer();
-			await p.pc.setLocalDescription(answer);
-			signaling.send({ type: "answer", sdp: answer.sdp! });
-			break;
+async function connect(offer: Offer) {
+	const p = createPeer();
+	p.onconnectionstatechange = () => {
+		statusText.textContent = `webrtc ${p.connectionState}`;
+		if (p.connectionState === "failed") {
+			pairMsg.textContent = "Couldn't connect. Check that both devices are on the same Wi-Fi and that the "
+				+ "computer has the right IP, then scan its new QR code.";
 		}
-		case "ice":
-			await peer?.addCandidate(msg.candidate);
-			break;
-	}
+		render();
+	};
+	p.ondatachannel = e => setupChannel(e.channel);
+	await p.setRemoteDescription({ type: "offer", sdp: offerSdp(offer) });
+	const answer = await p.createAnswer();
+	// This starts the connectivity checks to the Mac right away, before the user has entered the
+	// code there. That's fine: the Mac's browser already answers them, and once it gets the code
+	// the connection opens at the next check (tested in Chrome with the code entered 4 minutes later).
+	await p.setLocalDescription(answer);
+	const info = readSdp(answer.sdp ?? "");
+	if (!info) throw new Error("this browser's answer has no sha-256 fingerprint");
+	code = encodeAnswer(info);
+	answerBox.value = code;
+	copyBtn.disabled = qrBtn.disabled = false;
 }
 
-function setVerified(v: boolean) {
-	verified = v;
-	codePanel.hidden = v || !channel;
-}
-
-function setupChannel(ch: RTCDataChannel, p: Peer) {
+function setupChannel(ch: RTCDataChannel) {
 	ch.binaryType = "arraybuffer";
-	ch.onopen = async () => {
+	let opened = false;
+	const onOpen = () => {
+		if (opened) return;
+		opened = true;
 		state.seq = 0;
-		const code = pairing && (await verificationCode(p.pc, "controller", pairing));
-		if (peer !== p) return; // a newer call replaced this one meanwhile
-		codeText.textContent = code ? `${code.slice(0, 3)} ${code.slice(3)}` : "error";
-		codePanel.hidden = verified;
+		pairMsg.textContent = "";
+		render();
+		send();
+	};
+	// A channel the other side created can already be open when it reaches us,
+	// and then some browsers never fire "open" for it.
+	if (ch.readyState === "open") onOpen();
+	else ch.onopen = onOpen;
+	ch.onclose = () => {
+		statusText.textContent = "disconnected: scan the computer's new QR code";
+		render();
 	};
 	ch.onmessage = e => {
 		const buf = e.data as ArrayBuffer;
 		if (msgType(buf) === MSG_PING) {
-			// The host only pings once the user has typed the right code
-			if (!verified) {
-				setVerified(true);
-				send();
-			}
 			new DataView(buf).setUint8(0, MSG_PONG); // echo the host's timestamp back
 			ch.send(buf);
 		}
@@ -86,12 +101,41 @@ function setupChannel(ch: RTCDataChannel, p: Peer) {
 }
 
 function send() {
-	if (!verified || channel?.readyState !== "open") return;
+	if (channel?.readyState !== "open") return;
 	// If the network backs up, drop this sample instead of queueing old input
 	if (channel.bufferedAmount > 4096) return;
 	state.seq++;
 	channel.send(encodeInput(state));
 }
+
+// The overlay stays up until the sensors are started and the computer is connected.
+// The code stays on it until then, in case the user taps Start before entering it.
+function render() {
+	const open = channel?.readyState === "open";
+	pairPanel.hidden = open;
+	startBtn.hidden = started;
+	waitingText.hidden = !started || open;
+	overlay.hidden = started && open;
+}
+
+// ---------- code: copy, or show it as a QR code for the computer's camera ----------
+copyBtn.addEventListener("click", async () => {
+	try {
+		await navigator.clipboard.writeText(code);
+	} catch {
+		// Older browsers, or clipboard access refused: copy the selection instead
+		answerBox.select();
+		document.execCommand("copy");
+	}
+	copyBtn.textContent = "Copied";
+	setTimeout(() => (copyBtn.textContent = "Copy"), 1500);
+});
+
+qrBtn.addEventListener("click", async () => {
+	if (qrCanvas.hidden) await QRCode.toCanvas(qrCanvas, code, { width: 220, margin: 2 });
+	qrCanvas.hidden = !qrCanvas.hidden;
+	qrBtn.textContent = qrCanvas.hidden ? "Show QR code" : "Hide QR code";
+});
 
 // ---------- sensors ----------
 $("start-btn").addEventListener("click", async () => {
@@ -116,7 +160,8 @@ $("start-btn").addEventListener("click", async () => {
 		}
 	}
 	window.addEventListener("devicemotion", onMotion);
-	startOverlay.hidden = true;
+	started = true;
+	render();
 	try {
 		await navigator.wakeLock?.request("screen"); // keep the screen (and sensors) on
 	} catch { /* not supported: fine for a PoC */ }

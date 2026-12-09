@@ -1,9 +1,11 @@
 import QRCode from "qrcode";
 import "./shared.css";
 import "./host.css";
-import { connectSignaling, controllerUrl, type SignalMsg } from "./signaling";
-import { hostPairing, resetHostPairing, verificationCode } from "./pairing";
-import { createPeer, describeRoute, type Peer } from "./rtc";
+import {
+	answerSdp, decodeAnswer, isIPv4, makeOffer, offerToFragment, readSdp, realIps,
+	type Offer, type SdpInfo
+} from "./pairing";
+import { createPeer, describeRoute, gatheringDone } from "./rtc";
 import {
 	decodeInput, emptyInput, encodePing, msgType, readPingTime,
 	FLAG_IOS, INPUT_BYTES, MSG_INPUT, MSG_PONG, type InputState, type Vec3
@@ -14,9 +16,15 @@ import { gravityUp, tiltAngles } from "./tilt";
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
 const pairPanel = $("pair");
-const verifyPanel = $("verify");
-const codeInput = $<HTMLInputElement>("code");
-const verifyMsg = $("verify-msg");
+const qrCanvas = $<HTMLCanvasElement>("qr");
+const qrMsg = $("qr-msg");
+const urlText = $("url");
+const ipRow = $("ip-row");
+const ipInput = $<HTMLInputElement>("ip");
+const answerBox = $<HTMLTextAreaElement>("answer");
+const scanBtn = $<HTMLButtonElement>("scan");
+const video = $<HTMLVideoElement>("cam");
+const answerMsg = $("answer-msg");
 const newQrBtn = $("new-qr");
 const phone = $("phone");
 const fillL = $("fill-left"), fillR = $("fill-right");
@@ -28,26 +36,13 @@ const latency = new Latency();
 const graph = new LatencyGraph($<HTMLCanvasElement>("latency-graph"), latency);
 $("latency-reset").addEventListener("click", () => latency.reset());
 
-const pairing = hostPairing();
-const url = controllerUrl(pairing);
-$("url").textContent = url;
-QRCode.toCanvas($<HTMLCanvasElement>("qr"), url, { width: 170, margin: 1 });
-
 // ---------- connection ----------
-let peer: Peer | null = null;
+let pc: RTCPeerConnection | null = null;
 let channel: RTCDataChannel | null = null;
-let sigStatus = "connecting";
+let local: SdpInfo | null = null; // our offer, once all candidates are in
+let answered = false;             // a code was applied: an offer takes only one answer
 let rtcStatus = "waiting for phone";
 let route = "—";
-
-// ---------- pairing check ----------
-// Input from the phone is ignored until the user types the 6-digit code the phone shows.
-// Both sides compute it from the DTLS certificates they actually see (src/pairing.ts).
-const MAX_ATTEMPTS = 3;
-let expectedCode: string | null = null;
-let verified = false;
-let attempts = 0;  // per host session, so restarting the call doesn't reset it
-let locked = false;
 
 // ---------- latest input + link stats ----------
 let latest: InputState = emptyInput();
@@ -62,46 +57,183 @@ let rttLast = NaN;
 let invertTouched = false;
 invertBox.addEventListener("change", () => (invertTouched = true));
 
-const signaling = connectSignaling("host", pairing, onSignal, s => (sigStatus = s));
-
-async function onSignal(msg: SignalMsg) {
-	if (locked) return;
-	switch (msg.type) {
-		case "peer-joined": await startCall(); break;
-		case "answer": await peer?.setRemote({ type: "answer", sdp: msg.sdp }); break;
-		case "ice": await peer?.addCandidate(msg.candidate); break;
-	}
-}
-
-async function startCall() {
-	peer?.close();
+// One session = one offer = one QR code. It ends when the phone disconnects or the user asks
+// for a new QR code, because the phone's code only fits the offer it was made from.
+async function newSession(notice = "") {
+	pc?.close();
+	stopCamera();
 	resetStats();
-	verified = false;
-	expectedCode = null;
-	const p = createPeer(m => signaling.send(m));
-	peer = p;
-	p.pc.onconnectionstatechange = () => (rtcStatus = p.pc.connectionState);
+	local = null;
+	answered = false;
+	answerBox.value = "";
+	answerBox.disabled = false;
+	answerMsg.textContent = notice;
+	newQrBtn.hidden = true;
+	rtcStatus = "waiting for phone";
+
+	const p = createPeer();
+	pc = p;
+	p.onconnectionstatechange = () => {
+		if (pc !== p) return;
+		rtcStatus = p.connectionState;
+		if (p.connectionState === "failed") void newSession("The connection failed. Scan the new QR code.");
+	};
 
 	// ordered:false + maxRetransmits:0 → behaves like UDP. A lost packet is skipped,
 	// and newer input is never stuck waiting behind a retransmission.
-	const ch = p.pc.createDataChannel("input", { ordered: false, maxRetransmits: 0 });
+	const ch = p.createDataChannel("input", { ordered: false, maxRetransmits: 0 });
 	ch.binaryType = "arraybuffer";
 	ch.onmessage = e => onData(e.data as ArrayBuffer);
-	ch.onopen = async () => {
-		const code = await verificationCode(p.pc, "host", pairing);
-		if (peer !== p) return; // a newer call replaced this one meanwhile
-		expectedCode = code;
-		codeInput.value = "";
-		verifyMsg.textContent = code
-			? "This proves nothing sits between the phone and this computer."
-			: "Couldn't read the connection's certificates. Reload the phone.";
-		codeInput.focus();
+	ch.onclose = () => {
+		// The phone reloaded or closed its page: its side of this offer is gone
+		if (pc === p) void newSession("The phone disconnected. Scan the new QR code.");
 	};
 	channel = ch;
 
-	const offer = await p.pc.createOffer();
-	await p.pc.setLocalDescription(offer);
-	signaling.send({ type: "offer", sdp: offer.sdp! });
+	await p.setLocalDescription(await p.createOffer());
+	await gatheringDone(p);
+	if (pc !== p) return; // replaced meanwhile
+	local = readSdp(p.localDescription?.sdp ?? "");
+	if (!local) {
+		qrMsg.textContent = "This browser's offer has no sha-256 fingerprint.";
+		return;
+	}
+	showQr();
+}
+
+// ---------- step 1: the QR code ----------
+
+const IP_KEY = "phone-controller-ip";
+// The Mac's Wi-Fi IP, from (in order) this page's #ip= fragment, `npm run dev` / `vite preview`
+// (they inject it), or what was typed here last time.
+const fragmentIp = new URLSearchParams(location.hash.slice(1)).get("ip");
+ipInput.value = [fragmentIp, window.__LAN_IP__, localStorage.getItem(IP_KEY)].find(ip => ip && isIPv4(ip)) ?? "";
+
+ipInput.addEventListener("input", () => {
+	const ip = ipInput.value.trim();
+	if (isIPv4(ip)) {
+		localStorage.setItem(IP_KEY, ip);
+		history.replaceState(null, "", `#ip=${ip}`); // bookmarkable
+	}
+	showQr();
+});
+
+function showQr() {
+	if (!local) return;
+	// Browsers normally hide local IPs behind random .local names (src/pairing.ts: makeOffer).
+	// If this one shows real addresses, they are all the phone needs.
+	const needIp = realIps(local).length === 0;
+	const ip = ipInput.value.trim();
+	ipRow.hidden = !needIp;
+	const offer = makeOffer(local, isIPv4(ip) ? ip : null);
+	qrCanvas.hidden = !offer;
+	urlText.textContent = "";
+	if (!offer) {
+		qrMsg.textContent = needIp ? "Enter this Mac's Wi-Fi IP below to make the QR code." : "This browser found no local address.";
+		return;
+	}
+	qrMsg.textContent = "";
+	const url = controllerUrl(offer);
+	urlText.textContent = url;
+	void QRCode.toCanvas(qrCanvas, url, { width: 200, margin: 1 });
+}
+
+// GitHub Pages: controller.html next to this page. `npm run dev` / `vite preview`: the same, but on
+// the LAN IP, since the Mac may have opened this page as localhost, which the phone can't reach.
+function controllerUrl(offer: Offer): string {
+	const url = new URL("controller.html", location.href);
+	if (window.__LAN_IP__) url.hostname = window.__LAN_IP__;
+	url.hash = offerToFragment(offer);
+	return url.href;
+}
+
+// ---------- step 2: the phone's code, typed/pasted or scanned ----------
+
+answerBox.addEventListener("input", () => void applyAnswer(answerBox.value));
+
+async function applyAnswer(text: string) {
+	const p = pc;
+	if (answered || !p || !local) return;
+	const answer = decodeAnswer(text);
+	if (!answer) {
+		answerMsg.textContent = text.trim() ? "That isn't a complete code yet." : "";
+		return;
+	}
+	answered = true;
+	answerBox.value = text.trim();
+	answerBox.disabled = true;
+	stopCamera();
+	answerMsg.textContent = "Connecting…";
+	try {
+		await p.setRemoteDescription({ type: "answer", sdp: answerSdp(answer, local.mid) });
+	} catch (err) {
+		answerMsg.textContent = `The browser rejected that code: ${err}`;
+		newQrBtn.hidden = false;
+		return;
+	}
+	// The Mac can't start the connection itself (it doesn't know the phone's address), and with no
+	// remote candidates its browser may never report "failed". The phone checks every few seconds.
+	setTimeout(() => {
+		if (pc !== p || channel?.readyState === "open") return;
+		answerMsg.textContent = "Not connected after 15 s. Check the IP and that both devices are on the same "
+			+ "Wi-Fi (some networks block devices from reaching each other), and that the code came from this QR code.";
+		newQrBtn.hidden = false;
+	}, 15_000);
+}
+
+newQrBtn.addEventListener("click", () => void newSession());
+
+// The camera is asked for only when the user clicks: pasting the code needs no permission.
+let stream: MediaStream | null = null;
+let scanTimer = 0;
+let jsQR: typeof import("jsqr").default | null = null; // loaded on first scan: most people paste
+const scanCanvas = document.createElement("canvas");
+const scanCtx = scanCanvas.getContext("2d", { willReadFrequently: true })!;
+
+scanBtn.addEventListener("click", () => (stream ? stopCamera() : void startCamera()));
+
+async function startCamera() {
+	try {
+		jsQR ??= (await import("jsqr")).default;
+		stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 } }, audio: false });
+	} catch (err) {
+		answerMsg.textContent = `Couldn't start the camera: ${(err as Error).message}. Paste the code instead.`;
+		return;
+	}
+	video.srcObject = stream;
+	video.hidden = false;
+	scanBtn.textContent = "Stop camera";
+	answerMsg.textContent = "Hold the phone's QR code up to the camera.";
+	await video.play();
+	scan();
+}
+
+function scan() {
+	if (!stream || !jsQR) return;
+	if (video.videoWidth) {
+		// 640 px wide is plenty for a QR code held up to the camera, and keeps decoding fast
+		const w = Math.min(640, video.videoWidth);
+		const h = Math.round((video.videoHeight * w) / video.videoWidth);
+		scanCanvas.width = w;
+		scanCanvas.height = h;
+		scanCtx.drawImage(video, 0, 0, w, h);
+		const found = jsQR(scanCtx.getImageData(0, 0, w, h).data, w, h, { inversionAttempts: "dontInvert" });
+		if (found && decodeAnswer(found.data)) {
+			answerBox.value = found.data;
+			void applyAnswer(found.data);
+			return;
+		}
+	}
+	scanTimer = window.setTimeout(scan, 150);
+}
+
+function stopCamera() {
+	clearTimeout(scanTimer);
+	stream?.getTracks().forEach(t => t.stop());
+	stream = null;
+	video.srcObject = null;
+	video.hidden = true;
+	scanBtn.textContent = "Scan the phone's QR code with the camera";
 }
 
 function resetStats() {
@@ -115,38 +247,9 @@ function resetStats() {
 	route = "—";
 }
 
-codeInput.addEventListener("input", () => {
-	codeInput.value = codeInput.value.replace(/\D/g, "").slice(0, 6);
-	if (codeInput.value.length < 6 || !expectedCode || verified || locked) return;
-	if (codeInput.value === expectedCode) {
-		verified = true;
-		return;
-	}
-	attempts++;
-	codeInput.value = "";
-	if (attempts < MAX_ATTEMPTS) {
-		const left = MAX_ATTEMPTS - attempts;
-		verifyMsg.textContent = `Wrong code (${left} ${left === 1 ? "try" : "tries"} left). Check the number on the phone.`;
-		return;
-	}
-	// Repeated mismatches can mean someone is in the middle: drop the call and
-	// require a new QR code (new key) instead of letting anyone keep guessing.
-	locked = true;
-	codeInput.disabled = true;
-	peer?.close();
-	peer = null;
-	channel = null;
-	rtcStatus = "closed (wrong code)";
-	verifyMsg.textContent = "Too many wrong codes, so the connection was closed. Make a new QR code and scan it again.";
-});
-
-newQrBtn.addEventListener("click", () => {
-	resetHostPairing();
-	location.reload();
-});
+void newSession();
 
 function onData(buf: ArrayBuffer) {
-	if (!verified) return;
 	const type = msgType(buf);
 	if (type === MSG_PONG) {
 		rttLast = performance.now() - readPingTime(buf);
@@ -176,8 +279,7 @@ const lostCount = () => Math.max(0, gaps - late);
 // Ping 20×/s to measure round-trip time (one-way latency ≈ RTT / 2).
 // 20 Hz gives the 1000 samples p99.9 needs in under a minute; each ping is only 16 bytes.
 setInterval(() => {
-	// The phone treats the first ping as "code accepted" and only then starts sending input
-	if (verified && channel?.readyState === "open") channel.send(encodePing(performance.now()));
+	if (channel?.readyState === "open") channel.send(encodePing(performance.now()));
 }, 50);
 
 setInterval(async () => {
@@ -187,7 +289,7 @@ setInterval(async () => {
 	lossPerSec = sent > 0 ? Math.max(0, lost - prevLost) / sent : NaN;
 	prevSeq = lastSeq;
 	prevLost = lost;
-	if (peer) route = await describeRoute(peer.pc);
+	if (pc && channel?.readyState === "open") route = await describeRoute(pc);
 }, 1000);
 
 // ---------- rendering ----------
@@ -200,10 +302,7 @@ const lossPct = (n: number) => (Number.isFinite(n) ? `${(n * 100).toFixed(2)}%` 
 function frame() {
 	requestAnimationFrame(frame);
 	const open = channel?.readyState === "open";
-	pairPanel.classList.toggle("hidden", open || locked);
-	verifyPanel.classList.toggle("hidden", !((open && !verified) || locked));
-	codeInput.disabled = locked || !expectedCode;
-	newQrBtn.hidden = !locked;
+	pairPanel.classList.toggle("hidden", open);
 
 	if (hasInput) {
 		const target = gravityUp(latest.accelG, invertBox.checked);
@@ -228,10 +327,8 @@ function frame() {
 	graph.draw();
 	const rows: [string, string][] = [
 		["#link", ""],
-		["signaling", sigStatus],
 		["webrtc", rtcStatus],
 		["route", route],
-		["pairing", locked ? "locked: wrong code" : verified ? "code verified" : open ? "waiting for code" : "—"],
 		["rtt last", `${fmt(rttLast, 1)} ms`],
 		["packets/s", String(packetsPerSec)],
 		["seq (sent by phone)", hasInput ? String(lastSeq) : "—"],

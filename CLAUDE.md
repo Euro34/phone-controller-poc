@@ -4,42 +4,31 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-A proof of concept: a phone browser (`controller.html`) sends sliders + raw accelerometer/gyro to a Mac browser (`index.html`, the "host") over a WebRTC DataChannel configured to behave like UDP (`ordered: false, maxRetransmits: 0`). No framework: plain TypeScript + DOM, bundled by Vite. README.md has user-facing setup, security notes and troubleshooting.
+A proof of concept: a phone browser (`controller.html`) sends sliders + raw accelerometer/gyro to a Mac browser (`index.html`, the "host") over a WebRTC DataChannel configured to behave like UDP (`ordered: false, maxRetransmits: 0`). No framework: plain TypeScript + DOM, bundled by Vite. No server or outside service takes part in connecting (no signaling server, no STUN/TURN): the user carries the handshake by QR code and a copied code. README.md has user-facing setup, security notes and troubleshooting.
 
 ## Commands
 
 ```bash
 npm install
-npm run dev        # Vite dev server on https://<LAN IP>:5173 (self-signed cert), prints the phone URL
+npm run dev        # Vite dev server on https://<LAN IP>:5173 (self-signed cert), prints the Mac page URL
 npm run typecheck  # tsc --noEmit
 npm run build      # typecheck + vite build → dist/ (two entry points: host, controller)
 ```
 
 There are no tests and no linter; `npm run typecheck` is the check. CI (`.github/workflows/build.yml`) runs `npm ci && npm run build` on Node 24 and deploys `dist/` to GitHub Pages on pushes to `main`/`master`.
 
-Testing real behavior needs a phone on the same Wi-Fi: motion sensors only work in a secure context, hence HTTPS in dev. The LAN IP baked into the QR URL is picked when the dev server starts (prefers `en0`), so restart it after switching networks.
+Testing real behavior needs a phone on the same Wi-Fi: motion sensors only work in a secure context, hence HTTPS in dev. The LAN IP injected into the host page is picked when the dev server starts (prefers `en0`), so restart it after switching networks. The handshake itself can be tested in headless Chrome with two tabs (host page, then the controller URL from `#url`), pasting the phone's `#answer` into the host's `#answer`. Background tabs don't run `requestAnimationFrame`, and the host only redraws from that loop, so bring the host tab to the front before reading its DOM.
 
 ## Architecture
 
-Two pages, two runtime modes. The mode split is the main thing to keep in mind:
+Dev, `vite preview` and GitHub Pages all run the same code. The only difference: the local servers inject the Mac's LAN IP into index.html as `window.__LAN_IP__` (`lanIpPlugin` in `vite.config.ts`: `transformIndexHtml` in dev, a middleware in preview), and serve HTTPS with `@vitejs/plugin-basic-ssl`. Plugins are only enabled locally, and `base: "./"` keeps the build working under `/<repo>/`.
 
-| | `npm run dev` | Static build (GitHub Pages) |
-| --- | --- | --- |
-| Signaling transport | WebSocket relay in the Vite dev server (`server/signaling-plugin.ts`, path `/signal`) | Public MQTT broker (`wss://broker.emqx.io:8084/mqtt`, override with `VITE_MQTT_URL`), topics `phone-controller-poc/<room>/<role>` |
-| Selected by | `import.meta.env.DEV` in `src/signaling.ts` | same |
-| HTTPS | `@vitejs/plugin-basic-ssl` | Pages provides it |
-| Controller URL | `__CONTROLLER_URL__` (defined in `vite.config.ts`, LAN IP) | `controller.html` relative to the host page |
+### Connection lifecycle (`src/pairing.ts`, `src/rtc.ts`)
 
-Vite plugins are only enabled in dev (`vite.config.ts`), and `base: "./"` keeps the build working under `/<repo>/`.
-
-### Connection lifecycle
-
-1. **Pairing** (`src/pairing.ts`): the host creates a random `room` (24 hex chars) and a 16-byte key, stored in `sessionStorage` for the tab's lifetime, and puts them in the QR URL **fragment** (`#room=…&key=…`) so no server ever sees them. The controller reads its pairing from `location.hash`.
-2. **Signaling** (`src/signaling.ts`): every handshake message (`offer`/`answer`/`ice`/`peer-joined`) is AES-GCM sealed with the pairing key, with timestamp + IV replay protection. Relay and broker only see ciphertext. Seal/open are async, so they run through promise chains to preserve ordering (ICE must not overtake its offer). Relay-originated messages (`peer-joined`, `your-ip`) are plain JSON and are told apart by a leading `{`.
-   - The host starts a fresh call on every `peer-joined`. On MQTT, presence is emulated: the host publishes `host-online`, and the controller answers with `peer-joined`.
-   - mDNS workaround (dev only): the relay tells each page its real IP (`your-ip`), and the page rewrites its own `.local` ICE candidates **before** sealing, since the relay can't read them. In MQTT mode the host does the same with `location.hostname` when that is an IPv4 literal (`vite preview` redirects loopback to the LAN IP for this and for the QR URL); on GitHub Pages it can't, so it relies on mDNS.
-3. **WebRTC** (`src/rtc.ts`): the host creates the offer and the single `"input"` DataChannel; the controller answers. Remote ICE candidates are queued until the remote description is set. STUN is a fallback only; there is no TURN.
-4. **Verification**: on channel open, both sides hash the two DTLS fingerprints + key into a 6-digit code (`verificationCode`). The phone displays it and the user types it on the host. 3 wrong attempts: the host resets its pairing and needs a new QR code. **The phone sends no input until it receives the first ping**, which is how the host signals "code accepted".
+1. **Host offer → QR**: the host creates the offer and the single `"input"` DataChannel, waits for ICE gathering to finish (no trickle: nothing could carry later candidates; no ICE servers, so it's instant), and reduces the SDP to ufrag, pwd, sha-256 fingerprint and IP:port candidates in the controller URL **fragment** (`#u=…&p=…&f=…&c=…`). Browsers put random `.local` mDNS names in place of local IPs and many networks can't resolve them, so `makeOffer` pairs every `.local` candidate's port with the Mac's Wi-Fi IP. That IP comes from the host's `#ip=` fragment, `window.__LAN_IP__`, or `localStorage`, else the user types it; the IP field only shows when the candidates have no real IPv4.
+2. **Phone answer → code**: the controller rebuilds an offer SDP (`offerSdp`, mid fixed at `"0"`), answers, and shows `<a|p>.<ufrag>.<pwd>.<fingerprint b64url>` (~75 chars) with Copy and an optional QR. It calls `setLocalDescription` immediately, so ICE checks to the Mac start before the user enters the code; the Mac's browser answers them and caches the DTLS ClientHello, and the connection opens as soon as the code is applied (tested in Chrome with a 4-minute gap).
+3. **Code → host**: pasted into `#answer` or scanned with the webcam (`jsqr`, camera requested only on click). `answerSdp` rebuilds the answer with the host's own mid and **no candidates**: the host learns the phone's address from its checks, so the route shows `host ↔ prflx`. One offer takes one answer; on failure, phone disconnect or "New QR code", the host starts a fresh session (new offer, new QR).
+4. **No verification code**: each side gets the other's DTLS fingerprint out of band (QR / code), so DTLS itself rules out a man in the middle. The phone sends input as soon as the channel opens.
 
 ### Wire protocol (`src/protocol.ts`)
 
@@ -51,12 +40,12 @@ The controller resets `seq` to 0 on channel open and increments before each send
 
 ### Pages
 
-- `src/host.ts`: QR code, code entry, 3D phone visualization (`src/tilt.ts`: gravity vector → Rodrigues rotation → CSS `matrix3d`), stats table, route display (`describeRoute`, where `host ↔ host` means direct LAN).
-- `src/controller.ts`: motion permission ("Tap to start", needed on iOS), multi-touch sliders, sending.
+- `src/host.ts`: sessions, QR code, IP field, code entry and camera scan, 3D phone visualization (`src/tilt.ts`: gravity vector → Rodrigues rotation → CSS `matrix3d`), stats table, route display (`describeRoute`).
+- `src/controller.ts`: the code (Copy / Show QR code), motion permission ("Tap to start", needed on iOS), multi-touch sliders, sending. The overlay keeps the code visible until the channel opens.
 - `src/latency.ts`: 20 Hz ping RTT stats (avg/p90/p99/p99.9) and a 30 s live graph.
 
 ## Conventions
 
-- Tabs for indentation, double quotes, ES2022 + strict TS. Imports between `src/` files have no extension; `vite.config.ts` imports `server/*.ts` with the extension (`allowImportingTsExtensions`).
+- Tabs for indentation, double quotes, ES2022 + strict TS. Imports between `src/` files have no extension.
 - Comments explain *why* (network/browser quirks, security reasoning); keep that style when changing behavior.
-- Keep README.md in sync when changing security, signaling, or setup behavior: it documents all three.
+- Keep README.md in sync when changing security, pairing, or setup behavior: it documents all three.

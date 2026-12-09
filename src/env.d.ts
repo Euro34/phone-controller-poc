@@ -1,9 +1,7 @@
 /// <reference types="vite/client" />
 
-// Injected by vite.config.ts
-declare const __CONTROLLER_URL__: string;
-
-interface ImportMetaEnv {
-	// Optional: a different MQTT-over-WebSocket broker for the static build's signaling
-	readonly VITE_MQTT_URL?: string;
+interface Window {
+	// The Mac's LAN IP, injected into index.html by `npm run dev` and `vite preview` (vite.config.ts).
+	// Absent on GitHub Pages.
+	__LAN_IP__?: string;
 }

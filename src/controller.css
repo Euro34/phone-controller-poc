@@ -51,18 +51,42 @@ html, body {
 }
 #warn { max-width: 320px; text-align: center; color: #f0883e; font-size: 14px; }
 
-#pair-code {
-	position: absolute;
-	top: max(44px, calc(env(safe-area-inset-top) + 34px));
-	left: 50%;
-	transform: translateX(-50%);
-	padding: 14px 22px;
-	text-align: center;
+#waiting { color: var(--muted); font-size: 15px; }
+#waiting[hidden] { display: none; }
+
+#pair {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 10px;
+	width: min(340px, 100%);
+}
+#pair[hidden], #start-btn[hidden], #answer-qr[hidden] { display: none; }
+#pair .label { font-size: 15px; color: var(--muted); }
+#answer {
+	width: 100%;
+	padding: 10px;
+	resize: none;
+	font: 15px/1.4 ui-monospace, Menlo, monospace;
+	word-break: break-all;
+	color: inherit;
 	background: var(--panel);
 	border: 1px solid #2f81f7;
-	border-radius: 12px;
-	z-index: 3; /* above the "Tap to start" overlay, so the code shows either way */
+	border-radius: 10px;
+	/* the rest of the page turns selection off for the sliders */
+	user-select: text;
+	-webkit-user-select: text;
 }
-#pair-code[hidden] { display: none; }
-#pair-code .label { font-size: 13px; color: var(--muted); margin-bottom: 6px; }
-#pair-code-digits { font: 700 40px ui-monospace, Menlo, monospace; letter-spacing: 0.08em; }
+#pair .buttons { display: flex; gap: 10px; }
+#pair .buttons button {
+	padding: 10px 18px;
+	font-size: 16px;
+	color: inherit;
+	background: var(--panel);
+	border: 1px solid var(--border);
+	border-radius: 10px;
+}
+#pair .buttons button:disabled { opacity: 0.5; }
+#answer-qr { border-radius: 8px; }
+#pair-msg { margin: 0; max-width: 320px; text-align: center; color: #f0883e; font-size: 14px; }
+#pair-msg:empty { display: none; }

@@ -1,8 +1,9 @@
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
 import basicSsl from "@vitejs/plugin-basic-ssl";
 import { networkInterfaces } from "node:os";
 import { fileURLToPath } from "node:url";
-import { signalingPlugin } from "./server/signaling-plugin.ts";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 
 const PORT = 5173;
 
@@ -19,21 +20,47 @@ function lanAddress(): string {
 	return "localhost";
 }
 
+// The host page needs the Mac's LAN IP twice: for the phone's QR URL (the Mac may have opened the
+// page as localhost, which the phone can't reach), and as the address in the QR code's offer
+// (browsers hide local IPs from pages, see src/pairing.ts). On GitHub Pages the user types it in;
+// locally the server knows it, so it injects it as window.__LAN_IP__.
+// - dev: transformIndexHtml.
+// - preview: it serves the built files as they are, so a middleware rewrites index.html.
+function lanIpPlugin(lanIp: string): Plugin {
+	const script = `<script>window.__LAN_IP__ = ${JSON.stringify(lanIp)};</script>`;
+	return {
+		name: "lan-ip",
+		transformIndexHtml(html, ctx) {
+			if (lanIp === "localhost" || ctx.path !== "/index.html") return html;
+			return html.replace("</head>", `${script}</head>`);
+		},
+		configurePreviewServer(server) {
+			const indexHtml = resolve(server.config.root, server.config.build.outDir, "index.html");
+			console.log(`\n  Mac page: https://${lanIp}:${server.config.preview.port}/\n`);
+			server.middlewares.use((req, res, next) => {
+				const path = (req.url ?? "/").split(/[?#]/)[0];
+				if (lanIp === "localhost" || (path !== "/" && path !== "/index.html")) return next();
+				const html = readFileSync(indexHtml, "utf8").replace("</head>", `${script}</head>`);
+				res.setHeader("Content-Type", "text/html");
+				res.setHeader("Cache-Control", "no-cache");
+				res.end(html);
+			});
+		}
+	};
+}
+
 export default defineConfig(({ command, isPreview }) => {
-	const dev = command === "serve" && !isPreview;
-	const LAN_IP = dev ? lanAddress() : "localhost";
-	const controllerUrl = `https://${LAN_IP}:${PORT}/controller.html`;
-	if (dev) console.log(`\n  Phone controller URL: ${controllerUrl}\n`);
+	const local = command === "serve"; // npm run dev, or vite preview
+	const lanIp = local ? lanAddress() : "localhost";
+	if (local && !isPreview) console.log(`\n  Mac page: https://${lanIp}:${PORT}/\n`);
 
 	return {
 		// Relative paths, so the build works under any subpath (GitHub Pages serves /<repo>/)
 		base: "./",
-		// Dev only. basicSsl: phone motion sensors only work on HTTPS (a "secure context").
-		// signalingPlugin: the handshake relay. The static build uses a public MQTT broker instead
-		// (see src/signaling.ts), and GitHub Pages already provides HTTPS.
-		plugins: dev ? [basicSsl(), signalingPlugin(LAN_IP)] : [],
+		// Local only. basicSsl: phone motion sensors (and crypto, clipboard) need HTTPS, a
+		// "secure context"; GitHub Pages already provides it. lanIpPlugin: see above.
+		plugins: local ? [basicSsl(), lanIpPlugin(lanIp)] : [],
 		server: { host: true, port: PORT, strictPort: true },
-		define: { __CONTROLLER_URL__: JSON.stringify(controllerUrl) },
 		build: {
 			rollupOptions: {
 				input: {

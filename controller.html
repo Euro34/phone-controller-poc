@@ -6,7 +6,7 @@
 	<title>Phone controller PoC · controller</title>
 </head>
 <body>
-	<div id="status"><span id="sig">signaling connecting</span> · <span id="rtc">webrtc waiting</span></div>
+	<div id="status">webrtc waiting</div>
 	<pre id="readout"></pre>
 
 	<div class="slider left">
@@ -18,13 +18,19 @@
 		<div class="track" id="track-right"><div class="fill" id="fill-right"></div></div>
 	</div>
 
-	<div id="pair-code" hidden>
-		<div class="label">Type this code on the computer</div>
-		<div id="pair-code-digits"></div>
-	</div>
-
 	<div id="start">
+		<div id="pair">
+			<div class="label">Enter this code on the computer</div>
+			<textarea id="answer" readonly rows="3" spellcheck="false" autocapitalize="off" placeholder="making the code…"></textarea>
+			<div class="buttons">
+				<button id="copy" disabled>Copy</button>
+				<button id="show-qr" disabled>Show QR code</button>
+			</div>
+			<canvas id="answer-qr" hidden></canvas>
+			<p id="pair-msg"></p>
+		</div>
 		<button id="start-btn">Tap to start</button>
+		<p id="waiting" hidden>Waiting for the computer…</p>
 		<p id="warn"></p>
 	</div>
 

@@ -1,157 +1,209 @@
-import type { Role } from "./signaling";
-
-// Pairing secrets and the 6-digit verification code.
+// Pairing without any server.
 //
-// 1. The QR code carries a random room code and a 128-bit key in the URL *fragment*
-//    (controller.html#room=…&key=…). Browsers never send the fragment to any server.
-// 2. Every signaling message is encrypted and authenticated with that key (AES-GCM), so the
-//    relay / public broker only ever sees ciphertext, and nobody without the QR code can
-//    inject an offer, an answer or an ICE candidate.
-// 3. When the DataChannel opens, both sides hash the two DTLS certificate fingerprints that
-//    their own browser actually used into a 6-digit code. The phone shows it, the user types
-//    it into the host. A man in the middle would have a different certificate on each leg,
-//    so the two codes would not match. The code never travels over the network.
+// A WebRTC connection needs both sides to know the other's ICE credentials (ufrag + password),
+// its DTLS certificate fingerprint and at least one address. Normally a signaling server carries
+// those; here the user carries them:
+//
+// - Mac → phone: the QR code. Its URL fragment (controller.html#u=…&p=…&f=…&c=…) holds the Mac's
+//   credentials, fingerprint and IP:port. Browsers never send the fragment to a server.
+// - Phone → Mac: a short text code the user copies (or the Mac scans as a QR code). It holds only
+//   the phone's credentials and fingerprint. No address is needed: the phone starts the
+//   connectivity checks, and the Mac learns the phone's address from them.
+//
+// Both sides then rebuild a full SDP from those few fields (offerSdp / answerSdp).
+//
+// Security: each side learns the other's certificate fingerprint over a channel an attacker
+// can't change (the user's own eyes and hands), and DTLS refuses any certificate that doesn't
+// match it. A man in the middle can't complete the handshake, so no extra verification code
+// is needed. The phone's code isn't secret: anyone can read it, but only the Mac that made the
+// matching QR code can use it, and only once.
 
-export interface Pairing {
-	room: string;       // hex, names the broker topics
-	key: Uint8Array<ArrayBuffer>; // 16 random bytes
+export interface Address {
+	ip: string;
+	port: number;
 }
 
-const STORAGE_KEY = "phone-controller-pairing";
-
-// The host keeps its pairing for the life of the tab (sessionStorage), so a reload doesn't
-// invalidate the QR code the phone already scanned, but a new tab gets a fresh one.
-export function hostPairing(): Pairing {
-	const stored = sessionStorage.getItem(STORAGE_KEY);
-	const parsed = stored ? parseFragment(stored) : null;
-	if (parsed) return parsed;
-	const p: Pairing = {
-		room: toHex(crypto.getRandomValues(new Uint8Array(12))),
-		key: crypto.getRandomValues(new Uint8Array(16))
-	};
-	sessionStorage.setItem(STORAGE_KEY, toFragment(p));
-	return p;
+interface IceParams {
+	ufrag: string;
+	pwd: string;
+	fingerprint: string; // sha-256, "AB:CD:…" (32 bytes)
 }
 
-// Forget the host's pairing: the next page load makes a new QR code.
-export function resetHostPairing(): void {
-	sessionStorage.removeItem(STORAGE_KEY);
+export interface Offer extends IceParams {
+	candidates: Address[];
 }
 
-// The controller reads its pairing from its own URL fragment.
-export function controllerPairing(): Pairing | null {
-	return parseFragment(location.hash.slice(1));
+export interface Answer extends IceParams {
+	setup: "active" | "passive";
 }
 
-export function toFragment(p: Pairing): string {
-	return `room=${p.room}&key=${toBase64Url(p.key)}`;
+// The fields we need from a browser-generated SDP
+export interface SdpInfo extends IceParams {
+	setup: string;
+	mid: string;
+	candidates: { address: string; port: number }[];
 }
 
-function parseFragment(s: string): Pairing | null {
-	const q = new URLSearchParams(s);
-	const room = q.get("room") ?? "";
-	const key = fromBase64Url(q.get("key") ?? "");
-	if (!/^[0-9a-f]{24}$/.test(room) || key?.length !== 16) return null;
-	return { room, key };
-}
-
-// ---------- sealed signaling messages ----------
-
-// Messages older than this are rejected, and IVs seen within it are remembered, so a recorded
-// message can't be replayed (e.g. an old "peer-joined" to keep restarting the call).
-// Generous, because phone and computer clocks can disagree by a few seconds.
-const MAX_AGE_MS = 5 * 60_000;
-
-interface Envelope<T> {
-	from: Role;
-	t: number;   // sender's Date.now()
-	msg: T;
-}
-
-export interface Sealer<T> {
-	seal(msg: T): Promise<string>;
-	// null: not from the other side, tampered, stale or replayed
-	open(data: string): Promise<T | null>;
-}
-
-export async function makeSealer<T>(pairing: Pairing, role: Role): Promise<Sealer<T>> {
-	const key = await crypto.subtle.importKey("raw", pairing.key, "AES-GCM", false, ["encrypt", "decrypt"]);
-	const seen = new Map<string, number>(); // IV → time received
-
+export function readSdp(sdp: string): SdpInfo | null {
+	const line = (name: string) => sdp.match(new RegExp(`^a=${name}:(.+?)\\s*$`, "m"))?.[1];
+	const ufrag = line("ice-ufrag");
+	const pwd = line("ice-pwd");
+	const fp = line("fingerprint")?.split(" ");
+	if (!ufrag || !pwd || fp?.[0].toLowerCase() !== "sha-256" || !fp[1]) return null;
+	const candidates: SdpInfo["candidates"] = [];
+	// "a=candidate:<foundation> <component> <proto> <priority> <address> <port> typ <type> …"
+	for (const m of sdp.matchAll(/^a=candidate:\S+ 1 udp \d+ (\S+) (\d+) typ host/gim)) {
+		candidates.push({ address: m[1], port: Number(m[2]) });
+	}
 	return {
-		async seal(msg) {
-			const iv = crypto.getRandomValues(new Uint8Array(12));
-			const body: Envelope<T> = { from: role, t: Date.now(), msg };
-			const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, encode(JSON.stringify(body)));
-			return toBase64Url(concat(iv, new Uint8Array(ct)));
-		},
-		async open(data) {
-			const bytes = fromBase64Url(data);
-			if (!bytes || bytes.length < 12 + 16) return null;
-			const iv = bytes.subarray(0, 12);
-			let body: Envelope<T>;
-			try {
-				const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, bytes.subarray(12));
-				body = JSON.parse(new TextDecoder().decode(pt)) as Envelope<T>;
-			} catch {
-				return null; // wrong key or tampered
-			}
-			// Our own message bounced back to us (both roles share one key)
-			if (body.from === role) return null;
-			const now = Date.now();
-			if (Math.abs(now - body.t) > MAX_AGE_MS) return null;
-			const ivKey = toHex(iv);
-			if (seen.has(ivKey)) return null;
-			seen.set(ivKey, now);
-			for (const [k, at] of seen) if (now - at > 2 * MAX_AGE_MS) seen.delete(k);
-			return body.msg;
-		}
+		ufrag,
+		pwd,
+		fingerprint: fp[1].toUpperCase(),
+		setup: line("setup") ?? "",
+		mid: line("mid") ?? "0",
+		candidates
 	};
 }
 
-// ---------- verification code ----------
+const IPV4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
+export const isIPv4 = (s: string) => IPV4.test(s);
 
-// "a=fingerprint:sha-256 AB:CD:…" from an SDP
-function fingerprint(sdp: string | undefined): string | null {
-	const m = sdp?.match(/^a=fingerprint:(\S+) (\S+)/m);
-	return m ? `${m[1].toLowerCase()} ${m[2].toUpperCase()}` : null;
+// The real IPv4 addresses the browser put in its candidates. Usually none: browsers hide local
+// IPs behind random "<uuid>.local" mDNS names, unless the page already has camera/mic access
+// (or the browser is configured not to).
+export function realIps(info: SdpInfo): string[] {
+	return [...new Set(info.candidates.map(c => c.address).filter(a => isIPv4(a) && !a.startsWith("127.")))];
 }
 
-// The 6-digit code both sides compute independently once the call is up.
-// Our own fingerprint comes from our local description; the other side's from the remote
-// description, which the browser enforces: DTLS fails if the peer's certificate doesn't match it.
-// The pairing key is mixed in too, so only someone who has the QR code could even try to
-// search for a certificate that happens to give the same code.
-export async function verificationCode(pc: RTCPeerConnection, role: Role, pairing: Pairing): Promise<string | null> {
-	const local = fingerprint(pc.localDescription?.sdp);
-	const remote = fingerprint(pc.remoteDescription?.sdp);
-	if (!local || !remote) return null;
-	const [hostFp, controllerFp] = role === "host" ? [local, remote] : [remote, local];
-	const input = concat(encode(`phone-controller-poc sas v1\n${hostFp}\n${controllerFp}\n`), pairing.key);
-	const hash = new DataView(await crypto.subtle.digest("SHA-256", input));
-	return String(hash.getUint32(0) % 1_000_000).padStart(6, "0");
+// The Mac's offer, reduced to what goes in the QR code.
+// `ip` replaces the .local names: the phone usually can't resolve them (many networks block
+// multicast DNS), and without a server nothing else can tell the phone the Mac's address.
+// There is one .local name per network interface and we can't tell which one is the Wi-Fi, so
+// every port is paired with `ip`; checks to the wrong ports just go unanswered.
+export function makeOffer(info: SdpInfo, ip: string | null): Offer | null {
+	const seen = new Set<string>();
+	const candidates: Address[] = [];
+	for (const c of info.candidates) {
+		const addr = isIPv4(c.address) ? c.address : c.address.endsWith(".local") ? ip : null;
+		if (!addr || addr.startsWith("127.") || seen.has(`${addr}:${c.port}`)) continue;
+		seen.add(`${addr}:${c.port}`);
+		candidates.push({ ip: addr, port: c.port });
+	}
+	if (!candidates.length) return null;
+	return { ufrag: info.ufrag, pwd: info.pwd, fingerprint: info.fingerprint, candidates: candidates.slice(0, 6) };
 }
 
-// ---------- bytes ----------
+// ---------- Mac → phone: the QR code's URL fragment ----------
 
-const encode = (s: string) => new TextEncoder().encode(s);
-
-function concat(a: Uint8Array, b: Uint8Array): Uint8Array<ArrayBuffer> {
-	const out = new Uint8Array(a.length + b.length);
-	out.set(a);
-	out.set(b, a.length);
-	return out;
+export function offerToFragment(o: Offer): string {
+	return new URLSearchParams({
+		u: o.ufrag,
+		p: o.pwd,
+		f: fingerprintToBase64(o.fingerprint),
+		c: o.candidates.map(c => `${c.ip}:${c.port}`).join(",")
+	}).toString();
 }
 
-function toHex(b: Uint8Array): string {
-	return Array.from(b, x => x.toString(16).padStart(2, "0")).join("");
+export function offerFromFragment(fragment: string): Offer | null {
+	const q = new URLSearchParams(fragment);
+	const ice = iceParams(q.get("u"), q.get("p"), q.get("f"));
+	if (!ice) return null;
+	const candidates: Address[] = [];
+	for (const c of (q.get("c") ?? "").split(",")) {
+		const [ip, port] = c.split(":");
+		const n = Number(port);
+		if (isIPv4(ip ?? "") && Number.isInteger(n) && n > 0 && n < 65536) candidates.push({ ip, port: n });
+	}
+	return candidates.length ? { ...ice, candidates } : null;
+}
+
+// The offer as the phone's browser needs it. The mid is fixed at "0" here, so the phone's
+// answer uses "0" too; the Mac swaps in its own mid when it rebuilds that answer.
+export function offerSdp(o: Offer): string {
+	return sdpLines([
+		...sessionHeader("0"),
+		...o.candidates.map((c, i) => `a=candidate:${i + 1} 1 udp ${2122260223 - i} ${c.ip} ${c.port} typ host`),
+		"a=end-of-candidates",
+		...iceLines(o),
+		"a=setup:actpass",
+		"a=mid:0",
+		...sctpLines()
+	]);
+}
+
+// ---------- phone → Mac: the code the user copies ----------
+
+// "<a|p>.<ufrag>.<pwd>.<fingerprint>". "." can't appear in a ufrag or password (ICE allows only
+// letters, digits, "+" and "/"), nor in base64url. About 75 characters with Chrome or Safari.
+export function encodeAnswer(info: SdpInfo): string {
+	const setup = info.setup === "passive" ? "p" : "a";
+	return [setup, info.ufrag, info.pwd, fingerprintToBase64(info.fingerprint)].join(".");
+}
+
+export function decodeAnswer(code: string): Answer | null {
+	const parts = code.replace(/\s+/g, "").split(".");
+	if (parts.length !== 4 || (parts[0] !== "a" && parts[0] !== "p")) return null;
+	const ice = iceParams(parts[1], parts[2], parts[3]);
+	return ice && { ...ice, setup: parts[0] === "p" ? "passive" : "active" };
+}
+
+// The phone's answer as the Mac's browser needs it. No candidates: the Mac learns the phone's
+// address from the phone's connectivity checks (a "peer-reflexive" candidate).
+export function answerSdp(a: Answer, mid: string): string {
+	return sdpLines([
+		...sessionHeader(mid),
+		...iceLines(a),
+		`a=setup:${a.setup}`,
+		`a=mid:${mid}`,
+		...sctpLines()
+	]);
+}
+
+// ---------- SDP building blocks ----------
+
+function sessionHeader(mid: string): string[] {
+	return [
+		"v=0",
+		`o=- ${Math.floor(Math.random() * 1e15)} 2 IN IP4 127.0.0.1`,
+		"s=-",
+		"t=0 0",
+		`a=group:BUNDLE ${mid}`,
+		"m=application 9 UDP/DTLS/SCTP webrtc-datachannel",
+		"c=IN IP4 0.0.0.0"
+	];
+}
+
+const iceLines = (p: IceParams) => [`a=ice-ufrag:${p.ufrag}`, `a=ice-pwd:${p.pwd}`, `a=fingerprint:sha-256 ${p.fingerprint}`];
+
+// Every browser uses SCTP port 5000. The max message size is what we accept; ours are 56 bytes.
+const sctpLines = () => ["a=sctp-port:5000", "a=max-message-size:262144"];
+
+const sdpLines = (lines: string[]) => lines.join("\r\n") + "\r\n";
+
+// ICE: ufrag ≥ 4 and password ≥ 22 characters, from letters, digits, "+" and "/" (RFC 8839)
+function iceParams(ufrag: string | null | undefined, pwd: string | null | undefined, fp: string | null | undefined): IceParams | null {
+	if (!ufrag || !/^[A-Za-z0-9+/]{4,256}$/.test(ufrag)) return null;
+	if (!pwd || !/^[A-Za-z0-9+/]{22,256}$/.test(pwd)) return null;
+	const fingerprint = fp ? fingerprintFromBase64(fp) : null;
+	return fingerprint ? { ufrag, pwd, fingerprint } : null;
+}
+
+// "AB:CD:…" (95 characters) ⇄ base64url (43 characters)
+function fingerprintToBase64(fp: string): string {
+	return toBase64Url(Uint8Array.from(fp.split(":"), h => parseInt(h, 16)));
+}
+
+function fingerprintFromBase64(s: string): string | null {
+	const bytes = fromBase64Url(s);
+	if (bytes?.length !== 32) return null;
+	return Array.from(bytes, b => b.toString(16).padStart(2, "0").toUpperCase()).join(":");
 }
 
 function toBase64Url(b: Uint8Array): string {
 	return btoa(String.fromCharCode(...b)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-function fromBase64Url(s: string): Uint8Array<ArrayBuffer> | null {
+function fromBase64Url(s: string): Uint8Array | null {
 	if (!/^[A-Za-z0-9_-]*$/.test(s)) return null;
 	try {
 		const bin = atob(s.replace(/-/g, "+").replace(/_/g, "/"));
