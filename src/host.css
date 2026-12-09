@@ -117,6 +117,21 @@
 }
 .back { background: #3a3f47; transform: rotateY(180deg); }
 #tilt { font: 14px ui-monospace, Menlo, monospace; white-space: pre; }
+#tilt-bar {
+	position: relative;
+	width: 320px;
+	height: 14px;
+	margin-bottom: 16px;
+	background: var(--panel);
+	border: 1px solid var(--border);
+	border-radius: 4px;
+}
+#tilt-fill { position: absolute; top: 0; bottom: 0; background: #2f81f7; }
+#tilt-bar .tick { position: absolute; top: -3px; bottom: -3px; left: 50%; width: 2px; margin-left: -1px; background: #e6edf3; }
+#tilt-bar .lbl { position: absolute; top: 16px; font: 11px ui-monospace, Menlo, monospace; color: var(--muted); }
+#tilt-bar .l { left: 0; }
+#tilt-bar .c { left: 50%; transform: translateX(-50%); }
+#tilt-bar .r { right: 0; }
 .invert { font-size: 13px; color: var(--muted); }
 
 #graphs {

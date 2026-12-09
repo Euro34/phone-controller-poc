@@ -31,6 +31,7 @@ const phone = $("phone");
 const fillL = $("fill-left"), fillR = $("fill-right");
 const valL = $("val-left"), valR = $("val-right");
 const tiltText = $("tilt");
+const tiltFill = $("tilt-fill");
 const invertBox = $<HTMLInputElement>("invert");
 const statsBody = $("stats-body");
 const latency = new Samples();   // round-trip time of the pings
@@ -350,6 +351,13 @@ function frame() {
 	const { inPlane } = tiltAngles(up);
 	phone.style.transform = `rotate(${(-inPlane).toFixed(2)}deg)`;
 	tiltText.textContent = `in-plane θ ${fmt(inPlane, 1)}°`;
+	// Bar centered on θ = 90° (landscape, top edge to the left), spanning 180° (left end) to 0° (right
+	// end), so turning the phone counter-clockwise ("steer left") grows the fill to the left.
+	// atan2 wraps at ±180°; shift the wrap to -90° so turning past 180° doesn't jump to the right end.
+	const wheel = inPlane < -90 ? inPlane + 360 : inPlane;
+	const pos = Math.min(1, Math.max(0, (180 - wheel) / 180)); // 0 = left end, 0.5 = 90°, 1 = right end
+	tiltFill.style.left = `${(Math.min(pos, 0.5) * 100).toFixed(2)}%`;
+	tiltFill.style.width = `${(Math.abs(pos - 0.5) * 100).toFixed(2)}%`;
 
 	fillL.style.height = pct(latest.sliderL);
 	fillR.style.height = pct(latest.sliderR);
