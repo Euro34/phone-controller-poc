@@ -3,7 +3,7 @@ import "./shared.css";
 import "./controller.css";
 import { createPeer } from "./rtc";
 import { encodeAnswer, offerFromFragment, offerSdp, readSdp, type Offer } from "./pairing";
-import { emptyInput, encodeInput, msgType, FLAG_IOS, MSG_PING, MSG_PONG, type InputState } from "./protocol";
+import { emptyInput, encodeInput, msgType, FLAG_IOS, FLAG_MOTION, MSG_PING, MSG_PONG, type InputState } from "./protocol";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -20,7 +20,7 @@ const startBtn = $("start-btn");
 const waitingText = $("waiting");
 const warnText = $("warn");
 
-// iPadOS pretends to be a Mac, so also check for touch support
+// iPadOS reports a desktop user agent, so also check for touch support
 const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent)
 	|| (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 
@@ -34,8 +34,8 @@ if (!window.isSecureContext) {
 }
 
 // ---------- connection ----------
-// The QR code's fragment holds the Mac's offer (src/pairing.ts). The phone answers it, and the
-// user carries the answer back to the Mac as a code.
+// The QR code's fragment holds the host's offer (src/pairing.ts). The phone answers it, and the
+// user carries the answer back to the host as a code.
 const offer = offerFromFragment(location.hash.slice(1));
 if (offer) {
 	connect(offer).catch(err => {
@@ -60,8 +60,8 @@ async function connect(offer: Offer) {
 	p.ondatachannel = e => setupChannel(e.channel);
 	await p.setRemoteDescription({ type: "offer", sdp: offerSdp(offer) });
 	const answer = await p.createAnswer();
-	// This starts the connectivity checks to the Mac right away, before the user has entered the
-	// code there. That's fine: the Mac's browser already answers them, and once it gets the code
+	// This starts the connectivity checks to the host right away, before the user has entered the
+	// code there. That's fine: the host's browser already answers them, and once it gets the code
 	// the connection opens at the next check (tested in Chrome with the code entered 4 minutes later).
 	await p.setLocalDescription(answer);
 	const info = readSdp(answer.sdp ?? "");
@@ -106,6 +106,7 @@ function send() {
 	if (channel.bufferedAmount > 4096) return;
 	state.seq++;
 	channel.send(encodeInput(state));
+	sendTimes.push(performance.now());
 }
 
 // The overlay stays up until the sensors are started and the computer is connected.
@@ -159,7 +160,9 @@ $("start-btn").addEventListener("click", async () => {
 			return;
 		}
 	}
+	startSensors();
 	window.addEventListener("devicemotion", onMotion);
+	state.flags |= FLAG_MOTION;
 	started = true;
 	render();
 	try {
@@ -167,13 +170,76 @@ $("start-btn").addEventListener("click", async () => {
 	} catch { /* not supported: fine for a PoC */ }
 });
 
+// Two sources, and every new reading is sent at once: the sensors are the send clock.
+// - Generic Sensor API (Chrome on Android): each sensor is asked for the highest frequency, which
+//   the browser clamps to the most it allows. Accelerometer and gyroscope report separately, so
+//   each of their readings goes out as soon as it arrives instead of waiting for the other.
+// - devicemotion (everywhere, ~60 Hz): the fallback, and the only source on iOS. While a Generic
+//   Sensor is delivering, devicemotion only fills the fields it doesn't cover and doesn't send.
+interface GenericSensor extends EventTarget {
+	readonly x: number | null;
+	readonly y: number | null;
+	readonly z: number | null;
+	readonly timestamp: number | null;
+	start(): void;
+}
+type SensorCtor = new (options: { frequency: number; referenceFrame?: "device" | "screen" }) => GenericSensor;
+
+const REQUESTED_HZ = 1000;      // more than any browser allows: clamped to the maximum (Chrome: 60 Hz, it logs a warning)
+const FRESH_MS = 250;           // a source counts as live if it delivered this recently
+const RAD_TO_DEG = 180 / Math.PI;
+const lastReading = { accelG: -Infinity, accel: -Infinity, gyro: -Infinity }; // Generic Sensor, performance.now()
+let sensorSource = "—";
+let lastAccelTs = NaN;
+let sendTimes: number[] = [];    // send times over the last second, for the local rate readout
+
+const fresh = (t: number) => performance.now() - t < FRESH_MS;
+
+function startSensors() {
+	const ctors = window as unknown as Record<string, SensorCtor | undefined>;
+	const start = (name: string, onReading: (s: GenericSensor) => void) => {
+		const Ctor = ctors[name];
+		if (!Ctor) return;
+		try {
+			const s = new Ctor({ frequency: REQUESTED_HZ, referenceFrame: "device" });
+			s.addEventListener("reading", () => {
+				onReading(s);
+				send();
+			});
+			// Not allowed or no such hardware: devicemotion covers it
+			s.addEventListener("error", e => console.warn(name, (e as Event & { error?: unknown }).error));
+			s.start();
+		} catch (err) {
+			console.warn(name, err);
+		}
+	};
+	// Same axes and units as devicemotion: device frame, m/s²; the gyroscope reports rad/s
+	// around x, y, z, where devicemotion has deg/s as alpha (z), beta (x), gamma (y).
+	start("Accelerometer", s => {
+		state.accelG = [s.x ?? NaN, s.y ?? NaN, s.z ?? NaN];
+		const ts = s.timestamp ?? NaN;
+		state.interval = ts - lastAccelTs;
+		lastAccelTs = ts;
+		lastReading.accelG = performance.now();
+	});
+	start("LinearAccelerationSensor", s => {
+		state.accel = [s.x ?? NaN, s.y ?? NaN, s.z ?? NaN];
+		lastReading.accel = performance.now();
+	});
+	start("Gyroscope", s => {
+		state.gyro = [(s.z ?? NaN) * RAD_TO_DEG, (s.x ?? NaN) * RAD_TO_DEG, (s.y ?? NaN) * RAD_TO_DEG];
+		lastReading.gyro = performance.now();
+	});
+}
+
 function onMotion(e: DeviceMotionEvent) {
 	const a = e.acceleration, g = e.accelerationIncludingGravity, r = e.rotationRate;
-	state.accel = [a?.x ?? NaN, a?.y ?? NaN, a?.z ?? NaN];
+	if (!fresh(lastReading.accel)) state.accel = [a?.x ?? NaN, a?.y ?? NaN, a?.z ?? NaN];
+	if (!fresh(lastReading.gyro)) state.gyro = [r?.alpha ?? NaN, r?.beta ?? NaN, r?.gamma ?? NaN];
+	if (fresh(lastReading.accelG)) return; // the Generic Sensors are sending
 	state.accelG = [g?.x ?? NaN, g?.y ?? NaN, g?.z ?? NaN];
-	state.gyro = [r?.alpha ?? NaN, r?.beta ?? NaN, r?.gamma ?? NaN];
 	state.interval = e.interval;
-	send(); // the sensor event is the send clock (~60 Hz on most phones)
+	send();
 }
 
 // ---------- sliders (multi-touch: each track captures its own finger) ----------
@@ -193,20 +259,26 @@ function makeSlider(side: "left" | "right", onChange: (v: number) => void) {
 		track.setPointerCapture(e.pointerId);
 		update(e);
 	});
-	track.addEventListener("pointermove", e => {
+	// pointermove is batched to the display's frame rate; pointerrawupdate (Chrome) fires for
+	// every touch report, often 120 Hz or more, so slider moves go out as soon as they happen.
+	const moveEvent = ("onpointerrawupdate" in window ? "pointerrawupdate" : "pointermove") as "pointermove";
+	track.addEventListener(moveEvent, e => {
 		if (track.hasPointerCapture(e.pointerId)) update(e);
 	});
 }
 makeSlider("left", v => (state.sliderL = v));
 makeSlider("right", v => (state.sliderR = v));
 
-// Small local readout so you can compare phone vs Mac
+// Small local readout so you can compare phone vs host. 10 Hz, not every frame: the sensor
+// events and sends share this thread, and redrawing text at 60 Hz would only delay them.
 const fmt = (n: number) => (Number.isFinite(n) ? n.toFixed(2).padStart(6) : "     —");
-function frame() {
-	requestAnimationFrame(frame);
+setInterval(() => {
+	const now = performance.now();
+	sendTimes = sendTimes.filter(t => now - t < 1000);
+	if (started) sensorSource = fresh(lastReading.accelG) ? "Generic Sensor API" : "devicemotion";
 	readout.textContent =
-		`seq ${state.seq}\n` +
+		`seq ${state.seq}  ·  ${sendTimes.length} packets/s\n` +
+		`sensors ${sensorSource}, ${fmt(state.interval).trim()} ms\n` +
 		`a+g ${state.accelG.map(fmt).join(" ")}\n` +
 		`gyro ${state.gyro.map(fmt).join(" ")}`;
-}
-requestAnimationFrame(frame);
+}, 100);

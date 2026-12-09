@@ -7,7 +7,7 @@ export function createPeer(): RTCPeerConnection {
 	return new RTCPeerConnection(RTC_CONFIG);
 }
 
-// There is no way to send candidates as they trickle in, so the Mac waits for all of them
+// There is no way to send candidates as they trickle in, so the host waits for all of them
 // before making the QR code. With no ICE servers this takes a few milliseconds; the timeout
 // only guards against a browser that never reports "complete".
 export function gatheringDone(pc: RTCPeerConnection, timeoutMs = 3000): Promise<void> {
@@ -23,7 +23,7 @@ export function gatheringDone(pc: RTCPeerConnection, timeoutMs = 3000): Promise<
 	});
 }
 
-// Which route did ICE pick? "host ↔ prflx" is the direct LAN connection: the Mac learns the
+// Which route did ICE pick? "host ↔ prflx" is the direct LAN connection: the host learns the
 // phone's address from its checks (a peer-reflexive candidate), since the phone sends none.
 export async function describeRoute(pc: RTCPeerConnection): Promise<string> {
 	const stats = await pc.getStats();

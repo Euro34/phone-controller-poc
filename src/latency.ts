@@ -1,8 +1,8 @@
-// Round-trip-time samples, percentile summary, and a small live graph.
+// Timed samples (round-trip time, packet interval), percentile summary, and a small live graph.
 
 export interface Sample {
 	t: number;   // performance.now() when the pong arrived
-	rtt: number; // ms
+	v: number;   // ms
 }
 
 export interface Summary {
@@ -17,21 +17,21 @@ export interface Summary {
 // A percentile is only shown once there are enough samples for it to be real:
 // p99.9 from 200 samples would just be the maximum.
 const MIN_SAMPLES = { p90: 10, p99: 100, p999: 1000 };
-const MAX_SAMPLES = 200_000; // ~2.7 h at 20 Hz; oldest samples drop off after that
+const MAX_SAMPLES = 200_000; // ~2.7 h of pings at 20 Hz, ~55 min of input at 60 Hz; oldest drop off after that
 
 // Nearest-rank percentile on a sorted array
 function percentile(sorted: number[], p: number): number {
 	return sorted[Math.max(0, Math.ceil(p * sorted.length) - 1)];
 }
 
-export class Latency {
+export class Samples {
 	samples: Sample[] = [];
 	private cache: Summary | null = null;
 	private dirty = false;
 	private computedAt = -Infinity;
 
-	add(rtt: number, t = performance.now()) {
-		this.samples.push({ t, rtt });
+	add(v: number, t = performance.now()) {
+		this.samples.push({ t, v });
 		if (this.samples.length > MAX_SAMPLES) this.samples.splice(0, this.samples.length - MAX_SAMPLES);
 		this.dirty = true;
 	}
@@ -47,7 +47,7 @@ export class Latency {
 		this.dirty = false;
 		this.computedAt = now;
 		const n = this.samples.length;
-		const sorted = this.samples.map(s => s.rtt).sort((a, b) => a - b);
+		const sorted = this.samples.map(s => s.v).sort((a, b) => a - b);
 		const sum = sorted.reduce((a, b) => a + b, 0);
 		this.cache = {
 			n,
@@ -63,14 +63,19 @@ export class Latency {
 
 // ---------- graph ----------
 const WINDOW_MS = 30_000;
-const PAD = { top: 10, right: 92, bottom: 22, left: 40 };
+const PAD = { top: 10, right: 92, bottom: 22, left: 50 };
 const COLORS = {
 	surface: "#1c2128",
 	grid: "#30363d",
 	axis: "#8b949e",
-	text: "#e6e6e6",
-	line: "#338ced"
+	text: "#e6e6e6"
 };
+
+export interface GraphOptions {
+	label: string; // y axis, e.g. "RTT ms"
+	empty: string; // shown while there are no samples in the window
+	color: string; // the data line
+}
 
 // A "nice" axis ceiling: 1, 2, 2.5 or 5 × 10^k
 function niceCeil(v: number): number {
@@ -79,11 +84,11 @@ function niceCeil(v: number): number {
 	return 10 * k;
 }
 
-export class LatencyGraph {
+export class SampleGraph {
 	private ctx: CanvasRenderingContext2D;
 	private hoverX: number | null = null;
 
-	constructor(private canvas: HTMLCanvasElement, private latency: Latency) {
+	constructor(private canvas: HTMLCanvasElement, private data: Samples, private opts: GraphOptions) {
 		this.ctx = canvas.getContext("2d")!;
 		canvas.addEventListener("pointermove", e => {
 			this.hoverX = e.clientX - canvas.getBoundingClientRect().left;
@@ -103,16 +108,16 @@ export class LatencyGraph {
 		ctx.clearRect(0, 0, w, h);
 
 		const x0 = PAD.left, x1 = w - PAD.right, y0 = PAD.top, y1 = h - PAD.bottom;
-		const all = this.latency.samples;
+		const all = this.data.samples;
 		const start = now - WINDOW_MS;
 		let first = all.length;
 		while (first > 0 && all[first - 1].t >= start) first--;
 		const visible = all.slice(first);
-		const s = this.latency.summary();
+		const s = this.data.summary();
 
 		// y scale: 0 → everything visible, including the reference lines
 		let top = 1;
-		for (const p of visible) top = Math.max(top, p.rtt);
+		for (const p of visible) top = Math.max(top, p.v);
 		for (const v of [s.avg, s.p90, s.p99, s.p999]) if (Number.isFinite(v)) top = Math.max(top, v);
 		const yMax = niceCeil(top * 1.05);
 		const X = (t: number) => x0 + ((t - start) / WINDOW_MS) * (x1 - x0);
@@ -142,19 +147,19 @@ export class LatencyGraph {
 		ctx.translate(10, (y0 + y1) / 2);
 		ctx.rotate(-Math.PI / 2);
 		ctx.textAlign = "center";
-		ctx.fillText("RTT ms", 0, 0);
+		ctx.fillText(this.opts.label, 0, 0);
 		ctx.restore();
 
-		// the RTT line
+		// the data line
 		ctx.save();
 		ctx.beginPath();
 		ctx.rect(x0, y0 - 2, x1 - x0, y1 - y0 + 4);
 		ctx.clip();
-		ctx.strokeStyle = COLORS.line;
+		ctx.strokeStyle = this.opts.color;
 		ctx.lineWidth = 2;
 		ctx.lineJoin = "round";
 		ctx.beginPath();
-		visible.forEach((p, i) => (i ? ctx.lineTo(X(p.t), Y(p.rtt)) : ctx.moveTo(X(p.t), Y(p.rtt))));
+		visible.forEach((p, i) => (i ? ctx.lineTo(X(p.t), Y(p.v)) : ctx.moveTo(X(p.t), Y(p.v))));
 		ctx.stroke();
 		ctx.restore();
 
@@ -191,7 +196,7 @@ export class LatencyGraph {
 		if (!visible.length) {
 			ctx.fillStyle = COLORS.axis;
 			ctx.textAlign = "center";
-			ctx.fillText("waiting for pongs…", (x0 + x1) / 2, (y0 + y1) / 2);
+			ctx.fillText(this.opts.empty, (x0 + x1) / 2, (y0 + y1) / 2);
 			return;
 		}
 
@@ -199,14 +204,14 @@ export class LatencyGraph {
 		if (this.hoverX === null || this.hoverX < x0 || this.hoverX > x1) return;
 		let best = visible[0];
 		for (const p of visible) if (Math.abs(X(p.t) - this.hoverX) < Math.abs(X(best.t) - this.hoverX)) best = p;
-		const hx = X(best.t), hy = Y(best.rtt);
+		const hx = X(best.t), hy = Y(best.v);
 		ctx.strokeStyle = COLORS.axis;
 		ctx.lineWidth = 1;
 		ctx.beginPath();
 		ctx.moveTo(Math.round(hx) + 0.5, y0);
 		ctx.lineTo(Math.round(hx) + 0.5, y1);
 		ctx.stroke();
-		ctx.fillStyle = COLORS.line;
+		ctx.fillStyle = this.opts.color;
 		ctx.strokeStyle = COLORS.surface;
 		ctx.lineWidth = 2;
 		ctx.beginPath();
@@ -214,7 +219,7 @@ export class LatencyGraph {
 		ctx.fill();
 		ctx.stroke();
 
-		const tip = `${best.rtt.toFixed(1)} ms  ·  −${((now - best.t) / 1000).toFixed(1)}s`;
+		const tip = `${best.v.toFixed(1)} ms  ·  −${((now - best.t) / 1000).toFixed(1)}s`;
 		const tw = ctx.measureText(tip).width + 12;
 		const tx = Math.min(Math.max(hx - tw / 2, x0), x1 - tw);
 		const ty = Math.max(y0, hy - 30);

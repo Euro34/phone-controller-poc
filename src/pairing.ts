@@ -4,18 +4,18 @@
 // its DTLS certificate fingerprint and at least one address. Normally a signaling server carries
 // those; here the user carries them:
 //
-// - Mac → phone: the QR code. Its URL fragment (controller.html#u=…&p=…&f=…&c=…) holds the Mac's
+// - Host → phone: the QR code. Its URL fragment (controller.html#u=…&p=…&f=…&c=…) holds the host's
 //   credentials, fingerprint and IP:port. Browsers never send the fragment to a server.
-// - Phone → Mac: a short text code the user copies (or the Mac scans as a QR code). It holds only
+// - Phone → host: a short text code the user copies (or the host scans as a QR code). It holds only
 //   the phone's credentials and fingerprint. No address is needed: the phone starts the
-//   connectivity checks, and the Mac learns the phone's address from them.
+//   connectivity checks, and the host learns the phone's address from them.
 //
 // Both sides then rebuild a full SDP from those few fields (offerSdp / answerSdp).
 //
 // Security: each side learns the other's certificate fingerprint over a channel an attacker
 // can't change (the user's own eyes and hands), and DTLS refuses any certificate that doesn't
 // match it. A man in the middle can't complete the handshake, so no extra verification code
-// is needed. The phone's code isn't secret: anyone can read it, but only the Mac that made the
+// is needed. The phone's code isn't secret: anyone can read it, but only the host that made the
 // matching QR code can use it, and only once.
 
 export interface Address {
@@ -75,9 +75,9 @@ export function realIps(info: SdpInfo): string[] {
 	return [...new Set(info.candidates.map(c => c.address).filter(a => isIPv4(a) && !a.startsWith("127.")))];
 }
 
-// The Mac's offer, reduced to what goes in the QR code.
+// The host's offer, reduced to what goes in the QR code.
 // `ip` replaces the .local names: the phone usually can't resolve them (many networks block
-// multicast DNS), and without a server nothing else can tell the phone the Mac's address.
+// multicast DNS), and without a server nothing else can tell the phone the host's address.
 // There is one .local name per network interface and we can't tell which one is the Wi-Fi, so
 // every port is paired with `ip`; checks to the wrong ports just go unanswered.
 export function makeOffer(info: SdpInfo, ip: string | null): Offer | null {
@@ -93,7 +93,7 @@ export function makeOffer(info: SdpInfo, ip: string | null): Offer | null {
 	return { ufrag: info.ufrag, pwd: info.pwd, fingerprint: info.fingerprint, candidates: candidates.slice(0, 6) };
 }
 
-// ---------- Mac → phone: the QR code's URL fragment ----------
+// ---------- Host → phone: the QR code's URL fragment ----------
 
 export function offerToFragment(o: Offer): string {
 	return new URLSearchParams({
@@ -118,7 +118,7 @@ export function offerFromFragment(fragment: string): Offer | null {
 }
 
 // The offer as the phone's browser needs it. The mid is fixed at "0" here, so the phone's
-// answer uses "0" too; the Mac swaps in its own mid when it rebuilds that answer.
+// answer uses "0" too; the host swaps in its own mid when it rebuilds that answer.
 export function offerSdp(o: Offer): string {
 	return sdpLines([
 		...sessionHeader("0"),
@@ -131,7 +131,7 @@ export function offerSdp(o: Offer): string {
 	]);
 }
 
-// ---------- phone → Mac: the code the user copies ----------
+// ---------- phone → host: the code the user copies ----------
 
 // "<a|p>.<ufrag>.<pwd>.<fingerprint>". "." can't appear in a ufrag or password (ICE allows only
 // letters, digits, "+" and "/"), nor in base64url. About 75 characters with Chrome or Safari.
@@ -147,7 +147,7 @@ export function decodeAnswer(code: string): Answer | null {
 	return ice && { ...ice, setup: parts[0] === "p" ? "passive" : "active" };
 }
 
-// The phone's answer as the Mac's browser needs it. No candidates: the Mac learns the phone's
+// The phone's answer as the host's browser needs it. No candidates: the host learns the phone's
 // address from the phone's connectivity checks (a "peer-reflexive" candidate).
 export function answerSdp(a: Answer, mid: string): string {
 	return sdpLines([

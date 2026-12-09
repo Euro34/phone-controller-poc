@@ -6,12 +6,15 @@ export const MSG_PING = 1;
 export const MSG_PONG = 2;
 
 export const FLAG_IOS = 1 << 0;
+// Set once the phone's motion sensors run ("Tap to start"). Before that only slider moves send,
+// so the host measures packet intervals only between packets that both carry this flag.
+export const FLAG_MOTION = 1 << 1;
 
 export type Vec3 = [number, number, number];
 
 export interface InputState {
 	seq: number;      // increments every packet, used to drop late packets and count losses
-	flags: number;    // FLAG_IOS
+	flags: number;    // FLAG_IOS | FLAG_MOTION
 	sliderL: number;  // 0..1
 	sliderR: number;  // 0..1
 	accel: Vec3;      // m/s², gravity removed       (DeviceMotionEvent.acceleration)

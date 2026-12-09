@@ -8,7 +8,7 @@ import { resolve } from "node:path";
 const PORT = 5173;
 
 // The phone can't open "localhost" (that would be the phone itself), so the QR code
-// points at the Mac's address on the local network. Prefer en0 (Wi-Fi on a Mac).
+// points at this computer's address on the local network. Prefer en0 (usually Wi-Fi).
 function lanAddress(): string {
 	const all = networkInterfaces();
 	const order = ["en0", ...Object.keys(all).filter(n => n !== "en0")];
@@ -20,7 +20,7 @@ function lanAddress(): string {
 	return "localhost";
 }
 
-// The host page needs the Mac's LAN IP twice: for the phone's QR URL (the Mac may have opened the
+// The host page needs this computer's LAN IP twice: for the phone's QR URL (the browser may have opened the
 // page as localhost, which the phone can't reach), and as the address in the QR code's offer
 // (browsers hide local IPs from pages, see src/pairing.ts). On GitHub Pages the user types it in;
 // locally the server knows it, so it injects it as window.__LAN_IP__.
@@ -36,7 +36,7 @@ function lanIpPlugin(lanIp: string): Plugin {
 		},
 		configurePreviewServer(server) {
 			const indexHtml = resolve(server.config.root, server.config.build.outDir, "index.html");
-			console.log(`\n  Mac page: https://${lanIp}:${server.config.preview.port}/\n`);
+			console.log(`\n  Host page: https://${lanIp}:${server.config.preview.port}/\n`);
 			server.middlewares.use((req, res, next) => {
 				const path = (req.url ?? "/").split(/[?#]/)[0];
 				if (lanIp === "localhost" || (path !== "/" && path !== "/index.html")) return next();
@@ -52,7 +52,7 @@ function lanIpPlugin(lanIp: string): Plugin {
 export default defineConfig(({ command, isPreview }) => {
 	const local = command === "serve"; // npm run dev, or vite preview
 	const lanIp = local ? lanAddress() : "localhost";
-	if (local && !isPreview) console.log(`\n  Mac page: https://${lanIp}:${PORT}/\n`);
+	if (local && !isPreview) console.log(`\n  Host page: https://${lanIp}:${PORT}/\n`);
 
 	return {
 		// Relative paths, so the build works under any subpath (GitHub Pages serves /<repo>/)

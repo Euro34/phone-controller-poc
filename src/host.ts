@@ -8,9 +8,9 @@ import {
 import { createPeer, describeRoute, gatheringDone } from "./rtc";
 import {
 	decodeInput, emptyInput, encodePing, msgType, readPingTime,
-	FLAG_IOS, INPUT_BYTES, MSG_INPUT, MSG_PONG, type InputState, type Vec3
+	FLAG_IOS, FLAG_MOTION, INPUT_BYTES, MSG_INPUT, MSG_PONG, type InputState, type Vec3
 } from "./protocol";
-import { Latency, LatencyGraph } from "./latency";
+import { SampleGraph, Samples } from "./latency";
 import { gravityUp, tiltAngles } from "./tilt";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -19,6 +19,7 @@ const pairPanel = $("pair");
 const qrCanvas = $<HTMLCanvasElement>("qr");
 const qrMsg = $("qr-msg");
 const urlText = $("url");
+const copyUrlBtn = $<HTMLButtonElement>("copy-url");
 const ipRow = $("ip-row");
 const ipInput = $<HTMLInputElement>("ip");
 const answerBox = $<HTMLTextAreaElement>("answer");
@@ -32,9 +33,14 @@ const valL = $("val-left"), valR = $("val-right");
 const tiltText = $("tilt");
 const invertBox = $<HTMLInputElement>("invert");
 const statsBody = $("stats-body");
-const latency = new Latency();
-const graph = new LatencyGraph($<HTMLCanvasElement>("latency-graph"), latency);
+const latency = new Samples();   // round-trip time of the pings
+const intervals = new Samples(); // time between input packets arriving
+const latencyGraph = new SampleGraph($<HTMLCanvasElement>("latency-graph"), latency,
+	{ label: "RTT ms", empty: "waiting for pongs…", color: "#338ced" });
+const intervalGraph = new SampleGraph($<HTMLCanvasElement>("interval-graph"), intervals,
+	{ label: "Δt ms", empty: "waiting for sensor input…", color: "#3fb950" });
 $("latency-reset").addEventListener("click", () => latency.reset());
+$("interval-reset").addEventListener("click", () => intervals.reset());
 
 // ---------- connection ----------
 let pc: RTCPeerConnection | null = null;
@@ -54,6 +60,8 @@ let gaps = 0, late = 0, receivedThisSecond = 0, packetsPerSec = 0;
 // Snapshot taken every second, to compute the loss rate over the last second
 let prevSeq = 0, prevLost = 0, lossPerSec = NaN;
 let rttLast = NaN;
+// Arrival time and flags of the last accepted input packet, for the packet interval
+let lastArrival = NaN, lastFlags = 0, intervalLast = NaN;
 let invertTouched = false;
 invertBox.addEventListener("change", () => (invertTouched = true));
 
@@ -104,7 +112,7 @@ async function newSession(notice = "") {
 // ---------- step 1: the QR code ----------
 
 const IP_KEY = "phone-controller-ip";
-// The Mac's Wi-Fi IP, from (in order) this page's #ip= fragment, `npm run dev` / `vite preview`
+// This device's Wi-Fi IP, from (in order) this page's #ip= fragment, `npm run dev` / `vite preview`
 // (they inject it), or what was typed here last time.
 const fragmentIp = new URLSearchParams(location.hash.slice(1)).get("ip");
 ipInput.value = [fragmentIp, window.__LAN_IP__, localStorage.getItem(IP_KEY)].find(ip => ip && isIPv4(ip)) ?? "";
@@ -128,8 +136,9 @@ function showQr() {
 	const offer = makeOffer(local, isIPv4(ip) ? ip : null);
 	qrCanvas.hidden = !offer;
 	urlText.textContent = "";
+	copyUrlBtn.hidden = !offer;
 	if (!offer) {
-		qrMsg.textContent = needIp ? "Enter this Mac's Wi-Fi IP below to make the QR code." : "This browser found no local address.";
+		qrMsg.textContent = needIp ? "Enter this device's Wi-Fi IP below to make the QR code." : "This browser found no local address.";
 		return;
 	}
 	qrMsg.textContent = "";
@@ -139,13 +148,31 @@ function showQr() {
 }
 
 // GitHub Pages: controller.html next to this page. `npm run dev` / `vite preview`: the same, but on
-// the LAN IP, since the Mac may have opened this page as localhost, which the phone can't reach.
+// the LAN IP, since this device may have opened this page as localhost, which the phone can't reach.
 function controllerUrl(offer: Offer): string {
 	const url = new URL("controller.html", location.href);
 	if (window.__LAN_IP__) url.hostname = window.__LAN_IP__;
 	url.hash = offerToFragment(offer);
 	return url.href;
 }
+
+// For opening the controller some other way than the camera (send it to the phone, or test with a
+// second tab on this device).
+copyUrlBtn.addEventListener("click", async () => {
+	const url = urlText.textContent ?? "";
+	try {
+		await navigator.clipboard.writeText(url);
+	} catch {
+		// Clipboard access refused (or not HTTPS): copy a selection instead
+		const range = document.createRange();
+		range.selectNodeContents(urlText);
+		getSelection()?.removeAllRanges();
+		getSelection()?.addRange(range);
+		document.execCommand("copy");
+	}
+	copyUrlBtn.textContent = "Copied";
+	setTimeout(() => (copyUrlBtn.textContent = "Copy link"), 1500);
+});
 
 // ---------- step 2: the phone's code, typed/pasted or scanned ----------
 
@@ -171,7 +198,7 @@ async function applyAnswer(text: string) {
 		newQrBtn.hidden = false;
 		return;
 	}
-	// The Mac can't start the connection itself (it doesn't know the phone's address), and with no
+	// The host can't start the connection itself (it doesn't know the phone's address), and with no
 	// remote candidates its browser may never report "failed". The phone checks every few seconds.
 	setTimeout(() => {
 		if (pc !== p || channel?.readyState === "open") return;
@@ -243,7 +270,10 @@ function resetStats() {
 	prevSeq = prevLost = 0;
 	lossPerSec = NaN;
 	rttLast = NaN;
+	lastArrival = intervalLast = NaN;
+	lastFlags = 0;
 	latency.reset();
+	intervals.reset();
 	route = "—";
 }
 
@@ -265,6 +295,13 @@ function onData(buf: ArrayBuffer) {
 	}
 	gaps += s.seq - lastSeq - 1;
 	lastSeq = s.seq;
+	const now = performance.now();
+	if (s.flags & lastFlags & FLAG_MOTION) {
+		intervalLast = now - lastArrival;
+		intervals.add(intervalLast, now);
+	}
+	lastArrival = now;
+	lastFlags = s.flags;
 	latest = s;
 	receivedThisSecond++;
 	if (!hasInput) {
@@ -323,8 +360,10 @@ function frame() {
 	const [gx, gy, gz] = latest.accelG;
 	const [ra, rb, rg] = latest.gyro;
 	const lat = latency.summary();
+	const iv = intervals.summary();
 	const lost = lostCount();
-	graph.draw();
+	latencyGraph.draw();
+	intervalGraph.draw();
 	const rows: [string, string][] = [
 		["#link", ""],
 		["webrtc", rtcStatus],
@@ -342,6 +381,14 @@ function frame() {
 		["p99", `${fmt(lat.p99, 1)} ms`],
 		["p99.9", lat.n < 1000 ? `— (n<1000)` : `${fmt(lat.p999, 1)} ms`],
 		["max", `${fmt(lat.max, 1)} ms`],
+		["#packet interval (since sensors on)", ""],
+		["last", `${fmt(intervalLast, 1)} ms`],
+		["samples", String(iv.n)],
+		["avg", `${fmt(iv.avg, 1)} ms (${fmt(1000 / iv.avg, 0)} Hz)`],
+		["p90", `${fmt(iv.p90, 1)} ms`],
+		["p99", `${fmt(iv.p99, 1)} ms`],
+		["p99.9", iv.n < 1000 ? `— (n<1000)` : `${fmt(iv.p999, 1)} ms`],
+		["max", `${fmt(iv.max, 1)} ms`],
 		["#sliders", ""],
 		["left / right", `${fmt(latest.sliderL, 3)} / ${fmt(latest.sliderR, 3)}`],
 		["#accel (m/s²)", ""],
@@ -350,7 +397,7 @@ function frame() {
 		["x y z", `${fmt(gx)} ${fmt(gy)} ${fmt(gz)}`],
 		["#gyro (°/s)", ""],
 		["α β γ", `${fmt(ra, 1)} ${fmt(rb, 1)} ${fmt(rg, 1)}`],
-		["sample interval", `${fmt(latest.interval, 1)} ms`]
+		["sensor interval (phone)", `${fmt(latest.interval, 1)} ms`]
 	];
 	statsBody.innerHTML = rows
 		.map(([k, v]) =>
