@@ -73,6 +73,10 @@ async function connect(offer: Offer) {
 
 function setupChannel(ch: RTCDataChannel) {
 	ch.binaryType = "arraybuffer";
+	// Set before onOpen can run below: render() and send() read it. When it was set last, a channel
+	// that arrived already open rendered as closed, and if "Tap to start" had been pressed before
+	// connecting, nothing rendered again, so the overlay stayed on "Waiting for the computer…".
+	channel = ch;
 	let opened = false;
 	const onOpen = () => {
 		if (opened) return;
@@ -97,7 +101,6 @@ function setupChannel(ch: RTCDataChannel) {
 			ch.send(buf);
 		}
 	};
-	channel = ch;
 }
 
 function send() {
